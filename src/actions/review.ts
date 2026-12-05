@@ -299,11 +299,14 @@ function inferSubGrade(
       const abandoned = !userAnswer.trim();
       if (abandoned) return { abandoned: true };
       const standard = subQuestion.answer as string;
-      const isCorrect =
-        questionType === 'definition-fill-blank'
-          ? userAnswer.trim().toLowerCase() === standard.toLowerCase()
-          : userAnswer.trim() === standard;
-      return { isCorrect };
+      if (questionType === 'fill-blank') {
+        // 选词填空：优先采用批改时 AI 复核过的结论（允许同一词根的其它合法词形），
+        // 老数据没有该字段时回退到精确匹配。
+        const grade = gradingResult.find((g) => g.questionId === index);
+        if (grade && typeof grade.isCorrect === 'boolean') return { isCorrect: grade.isCorrect };
+        return { isCorrect: userAnswer.trim() === standard };
+      }
+      return { isCorrect: userAnswer.trim().toLowerCase() === standard.toLowerCase() };
     }
 
     case 'meaning-select':

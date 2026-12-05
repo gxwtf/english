@@ -332,8 +332,11 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
           <div className="space-y-4">
             {questions.map((q, i) => {
               const userAnswer = savedAnswers[i] || answers[i];
-              const isCorrect = userAnswer?.trim() === q.answer;
               const result = displayGradingResults?.find(r => r.questionId === i);
+              // 批改结果里带了 AI 复核结论时以其为准（允许同一词根的其它合法词形）
+              const isCorrect = typeof result?.isCorrect === 'boolean'
+                ? result.isCorrect
+                : userAnswer?.trim() === q.answer;
 
               return (
                 <div key={i} className={`p-4 rounded-lg border ${
