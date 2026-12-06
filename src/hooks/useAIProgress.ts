@@ -40,6 +40,8 @@ export function useAIProgress(key: string | null, active: boolean): AIProgressVi
   const doneRef = useRef(false);
   const seenServerRef = useRef(false);
   const startedAtRef = useRef(0);
+  /** 当前跟踪的是服务端哪一轮进度（用它的 startedAt 区分），用于丢弃上一轮遗留的完成状态 */
+  const runIdRef = useRef(0);
 
   useEffect(() => {
     if (!active || !key) return;
@@ -49,6 +51,7 @@ export function useAIProgress(key: string | null, active: boolean): AIProgressVi
     doneRef.current = false;
     seenServerRef.current = false;
     startedAtRef.current = Date.now();
+    runIdRef.current = 0;
     setView(INITIAL);
 
     const poll = async () => {
@@ -64,15 +67,26 @@ export function useAIProgress(key: string | null, active: boolean): AIProgressVi
             current?: number;
             total?: number;
             done: boolean;
+            startedAt?: number;
           } | null;
         };
         const p = data.progress;
         if (cancelled || !p) return;
         seenServerRef.current = true;
+        // 服务端每开始新一轮（重新出题 / 重新批改）都会重置 startedAt。
+        // 轮次变了就必须丢弃上一轮遗留的 100% 和 done，否则进度条会一直停在 100%。
+        const runId = p.startedAt ?? 0;
+        let newRun = false;
+        if (runId !== runIdRef.current) {
+          runIdRef.current = runId;
+          newRun = true;
+          serverPercentRef.current = 0;
+          doneRef.current = false;
+        }
         if (p.percent > serverPercentRef.current) serverPercentRef.current = p.percent;
         if (p.done) doneRef.current = true;
         setView((prev) => ({
-          percent: p.done ? 100 : Math.max(prev.percent, Math.min(p.percent, 97)),
+          percent: p.done ? 100 : Math.max(newRun ? 0 : prev.percent, Math.min(p.percent, 97)),
           stage: p.stage || prev.stage,
           current: p.current ?? prev.current,
           total: p.total ?? prev.total,

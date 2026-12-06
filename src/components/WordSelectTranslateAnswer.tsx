@@ -108,6 +108,9 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
       setAnswers({});
       setGradingResults(null);
       setSavedGradingResults(null);
+      // 必须复位「批改中」标记，否则重新作答后会卡在批改面板上，看不到答题表单
+      setGradingTriggered(false);
+      setIsLoadingGrading(false);
       setUsedWords(new Set());
       router.refresh();
     } catch (error) {
@@ -192,6 +195,10 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
   const completedCount = Object.keys(answers).filter(k => answers[Number(k)]?.trim()).length;
   const totalCount = questions.length;
   const displayGradingResults = gradingResults || savedGradingResults;
+  // 展示用答案：优先取本次提交的本地答案，服务端 lastAnswer 仅作兜底。
+  // 提交后父页面刷新会被批改 Server Action 阻塞，此时 props 里的 lastAnswer 仍是提交前的值。
+  const resolveAnswer = (subQuestionId: number): string =>
+    answers[subQuestionId] || (lastAnswer ? ((lastAnswer[subQuestionId] as string) || '') : '');
   const totalScore = displayGradingResults?.reduce((sum, r) => sum + (r.score || 0), 0) ?? 0;
   const maxScore = displayGradingResults?.reduce((sum, r) => sum + (r.maxScore || 0), 0) ?? 0;
 
@@ -218,7 +225,7 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
           />
           <div className="space-y-4">
             {questions.map((question, index) => {
-              const userAnswer = lastAnswer ? (lastAnswer[question.id] as string) : '';
+              const userAnswer = resolveAnswer(question.id);
               return (
                 <div key={question.id} className="p-4 rounded-lg border bg-muted border-gray-300 dark:border-border">
                   <div className="flex items-start justify-between mb-2">
@@ -249,7 +256,7 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
           </div>
           <div className="space-y-4">
             {questions.map((question, index) => {
-              const userAnswer = lastAnswer ? (lastAnswer[question.id] as string) : '';
+              const userAnswer = resolveAnswer(question.id);
               return (
                 <div key={question.id} className="p-4 rounded-lg border bg-muted border-gray-300 dark:border-border">
                   <div className="flex items-start justify-between mb-2">
@@ -332,7 +339,7 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
                     <div className="mb-2">
                       <p className="text-xs text-muted-foreground mb-1">你的答案：</p>
                       <p className="text-sm bg-card p-2 rounded border border-gray-200 dark:border-border">
-                        {answers[result.questionId] || (lastAnswer ? (lastAnswer[result.questionId] as string) : '') || '(未作答)'}
+                        {resolveAnswer(result.questionId) || '(未作答)'}
                       </p>
                     </div>
                     <div className="mb-2">
@@ -453,7 +460,7 @@ export function WordSelectTranslateAnswer({ questionId, words, questions, thinki
               disabled={submitting}
               className="flex-1 py-3 font-semibold rounded-xl transition-all shadow-md bg-gradient-to-r from-brand-crimson to-brand-deep-red hover:from-brand-red hover:to-brand-deep-red text-white hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {submitting ? '提交中...' : completedCount === 0 ? '提交全部 (0/${totalCount})' : `提交全部 (${completedCount}/${totalCount})`}
+              {submitting ? '提交中...' : completedCount === 0 ? `提交全部 (0/${totalCount})` : `提交全部 (${completedCount}/${totalCount})`}
             </button>
           </div>
         </>

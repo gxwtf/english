@@ -176,8 +176,12 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
       await resetQuestionAction(questionId);
       setIsReset(true);
       setAnswers(Array(questions.length).fill(''));
+      setSavedAnswers(Array(questions.length).fill(''));
       setGradingResults(null);
       setSavedGradingResults(null);
+      // 必须复位「批改中」标记，否则重新作答后会卡在批改面板上，看不到答题表单
+      setGradingTriggered(false);
+      setIsLoadingGrading(false);
       setUsedWords(new Set());
       router.refresh();
       onSubmitted?.();
@@ -227,6 +231,11 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
 
   const displayGradingResults = gradingResults || savedGradingResults;
 
+  // 展示用答案：优先取本次提交的本地答案，服务端 lastAnswer 仅作兜底。
+  // 提交后父页面刷新会被批改 Server Action 阻塞，此时 props 里的 lastAnswer 仍是提交前的值。
+  const resolveAnswer = (index: number): string =>
+    savedAnswers[index] || answers[index] || (lastAnswer ? ((lastAnswer[index] as string) || '') : '');
+
   return (
     <div className="space-y-6">
       {thinking && (currentStatus === 'ANSWERED' || currentStatus === 'GRADING' || currentStatus === 'GRADING_FAILED' || displayGradingResults) && (
@@ -251,7 +260,7 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
 
           <div className="space-y-4">
             {questions.map((q, i) => {
-              const userAnswer = lastAnswer ? (lastAnswer[i] as string) : '';
+              const userAnswer = resolveAnswer(i);
               return (
                 <div key={i} className="p-4 bg-gray-50 dark:bg-card rounded-lg">
                   <p className="text-sm font-medium text-gray-900 dark:text-white mb-3">第 {i + 1} 题</p>
@@ -289,7 +298,7 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
 
           <div className="space-y-4">
             {questions.map((q, i) => {
-              const userAnswer = lastAnswer ? (lastAnswer[i] as string) : '';
+              const userAnswer = resolveAnswer(i);
               return (
                 <div key={i} className="p-4 bg-gray-50 dark:bg-card rounded-lg">
                   <p className="text-sm font-medium text-gray-900 dark:text-white mb-3">第 {i + 1} 题</p>
@@ -331,7 +340,7 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
 
           <div className="space-y-4">
             {questions.map((q, i) => {
-              const userAnswer = savedAnswers[i] || answers[i];
+              const userAnswer = resolveAnswer(i);
               const result = displayGradingResults?.find(r => r.questionId === i);
               // 批改结果里带了 AI 复核结论时以其为准（允许同一词根的其它合法词形）
               const isCorrect = typeof result?.isCorrect === 'boolean'
