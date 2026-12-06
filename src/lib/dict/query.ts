@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DictCsv } from './ecdict';
-import { DictionaryEntry } from '@/types/dict';
+import type { WordForm } from './ecdict';
+import { DictionaryEntry, Meaning } from '@/types/dict';
 
 const DICT_FILE_NAME = 'ecdict.csv';
 // 词典文件约 65MB，小于该阈值视为占位/损坏文件，避免误加载成空词典
@@ -111,6 +112,14 @@ export function getLoadedDictPath(): string | null {
     return dictPath;
 }
 
+/**
+ * 查询同一单词的其它词形（原形 / 复数 / 现在分词 …），供拍照识词微调词形。
+ * 只返回词典里真实存在的词形，取不到词典时返回空数组。
+ */
+export function queryWordForms(word: string): WordForm[] {
+    return getDict()?.getWordForms(word) ?? [];
+}
+
 export function queryPhrase(phrase: string): DictionaryEntry | null {
     const text = phrase.trim();
     const exact = query(text);
@@ -128,11 +137,32 @@ export function query(word: string): DictionaryEntry | null {
 
     const result = dictionary.query(word);
     if (!result) return null;
-    let ret: DictionaryEntry = {
+    const ret: DictionaryEntry = {
         word: result.word,
         pronunciation: result.pronunciation,
-        meaning: []
+        meaning: splitMeanings(result.meaning)
     };
+
+    // 变形词（went / children / better…）同时带上原形与原形释义，
+    // 这样拍照识词的「转化为原型」不需要为每个词多跑一次查询。
+    const lemmaInfo = dictionary.getLemma(word);
+    if (lemmaInfo) {
+        const lemmaEntry = dictionary.query(lemmaInfo.lemma);
+        if (lemmaEntry) {
+            ret.lemma = lemmaInfo.lemma;
+            ret.formType = lemmaInfo.formType;
+            ret.lemmaMeaning = splitMeanings(lemmaEntry.meaning);
+        }
+    }
+
+    return ret;
+}
+
+/**
+ * 把词典原始释义拆成一条条独立义项：
+ * 括号内容先用占位符保护，再把分号/中文括号/空格统一成逗号后切分。
+ */
+function splitMeanings(source: Meaning[]): Meaning[] {
     const parenPlaceholder = (text: string): [string, string[]] => {
         const placeholders: string[] = [];
         const result = text.replace(/（[^）]*）/g, (match) => {
@@ -145,7 +175,8 @@ export function query(word: string): DictionaryEntry | null {
         return text.replace(/\x00PAREN(\d+)\x01/g, (_, i) => placeholders[parseInt(i)]);
     };
 
-    for (const meaning of result.meaning) {
+    const meanings: Meaning[] = [];
+    for (const meaning of source) {
         const [protectedText, placeholders] = parenPlaceholder(meaning.content.trim());
         const content = protectedText
             .replaceAll(';', ',')
@@ -157,11 +188,11 @@ export function query(word: string): DictionaryEntry | null {
             .map(c => restoreParen(c.trim(), placeholders))
             .filter(c => c.length > 0);
         for (const c of content) {
-            ret.meaning.push({
+            meanings.push({
                 type: meaning.type,
                 content: c
             });
         }
     }
-    return ret;
+    return meanings;
 }

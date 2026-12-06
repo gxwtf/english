@@ -1,15 +1,22 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
 import { TagSelector } from '@/components/TagSelector';
+import { PhotoWordResultList } from '@/components/PhotoWordResultList';
+import type { PhotoWordEntry } from '@/components/PhotoWordResultList';
 import { recognizeWordsFromImage } from '@/actions/image-recognition';
 import type { RecognitionResult } from '@/actions/image-recognition';
+import { queryWordForms } from '@/actions/query';
 import { preparePhotoWordImage } from '@/lib/image-utils';
+import { applyLemmaConversion } from '@/lib/photo-word-lemma';
+import type { LemmaConvertibleEntry } from '@/lib/photo-word-lemma';
 import type { PhotoWordOccurrence } from '@/lib/ocr';
-import type { DictionaryEntry, Meaning } from '@/types/dict';
+import type { DictionaryEntry } from '@/types/dict';
 import type { TagConfig, Word, WordTag } from '@/types/word';
 import { saveWord as saveWordAction } from '@/actions/words';
 
@@ -26,13 +33,27 @@ interface PhotoWordRecognitionProps {
 
 type Polygon = PhotoWordOccurrence['polygon'];
 
-interface ScanEntry {
-  id: string;
-  kind: 'word' | 'phrase';
-  text: string;
-  sourceText?: string;
-  meanings: Meaning[];
+interface ScanEntry extends PhotoWordEntry, LemmaConvertibleEntry {
   polygons: Polygon[];
+}
+
+/** 「转化为原型」是用户的长期偏好，记在 localStorage 里，下次打开自动继承 */
+const CONVERT_TO_LEMMA_KEY = 'photo-word:convert-to-lemma';
+
+function readConvertToLemmaPref(): boolean {
+  try {
+    return window.localStorage.getItem(CONVERT_TO_LEMMA_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeConvertToLemmaPref(value: boolean) {
+  try {
+    window.localStorage.setItem(CONVERT_TO_LEMMA_KEY, value ? '1' : '0');
+  } catch (err) {
+    console.warn('[photo-word] 保存「转化为原型」偏好失败:', err);
+  }
 }
 
 function phraseBox(polygons: Polygon[]): Polygon {
@@ -83,6 +104,7 @@ function collectEntries(result: RecognitionResult): ScanEntry[] {
       text: entry.word,
       sourceText: sourceText.toLowerCase() === key ? undefined : sourceText,
       meanings: entry.meaning,
+      selected: entry.meaning,
       polygons: polygon.length ? [polygon] : [],
     });
   }
@@ -94,6 +116,7 @@ function collectEntries(result: RecognitionResult): ScanEntry[] {
       kind: 'word',
       text,
       meanings,
+      selected: meanings,
       polygons: occurrence?.polygon.length ? [occurrence.polygon] : [],
     }];
   });
@@ -119,7 +142,13 @@ export const PhotoWordRecognition = ({
   const [loadingDefinitions, setLoadingDefinitions] = useState(false);
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState<string | null>(null);
+  const [convertToLemma, setConvertToLemma] = useState(false);
   const recognitionRun = useRef(0);
+
+  // 读偏好放在 effect 里而不是 useState 初始化，避免服务端渲染与客户端首帧不一致
+  useEffect(() => {
+    setConvertToLemma(readConvertToLemmaPref());
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -194,20 +223,33 @@ export const PhotoWordRecognition = ({
 
     const definitions = await Promise.allSettled(texts.map(async text => queryWord(text)));
     if (run !== recognitionRun.current) return;
-    const meaningsByText = new Map(texts.map((text, index) => {
+    const infoByText = new Map(texts.map((text, index) => {
       const definition = definitions[index];
-      return [text, definition.status === 'fulfilled' ? definition.value?.meaning ?? [] : []] as const;
+      const value = definition.status === 'fulfilled' ? definition.value : null;
+      return [text, {
+        meanings: value?.meaning ?? [],
+        lemma: value?.lemma,
+        lemmaMeanings: value?.lemmaMeaning,
+      }] as const;
     }));
     setEntries(previous => previous.map(entry => {
-      const meanings = entry.kind === 'word' && !entry.meanings.length && meaningsByText.get(entry.text);
-      return meanings ? { ...entry, meanings } : entry;
+      if (entry.kind !== 'word' || entry.meanings.length) return entry;
+      const info = infoByText.get(entry.text);
+      if (!info) return entry;
+      return {
+        ...entry,
+        meanings: info.meanings,
+        selected: info.meanings,
+        lemma: info.lemma,
+        lemmaMeanings: info.lemmaMeanings,
+      };
     }));
     setLoadingDefinitions(false);
   };
 
-  const handleSave = async (target?: ScanEntry) => {
+  const handleSave = async (target?: PhotoWordEntry) => {
     if (saving || (loadingDefinitions && target?.kind !== 'phrase')) return;
-    const targets = target ? [target] : entries;
+    const targets = target ? [target] : displayEntries;
     if (!targets.length) return;
 
     const run = recognitionRun.current;
@@ -216,7 +258,7 @@ export const PhotoWordRecognition = ({
     const savedIds = new Set<string>();
     for (const entry of targets) {
       try {
-        await saveWordAction({ text: entry.text, meanings: entry.meanings, tags: selectedTags, wordbookId });
+        await saveWordAction({ text: entry.text, meanings: entry.selected, tags: selectedTags, wordbookId });
         savedIds.add(entry.id);
       } catch (err) {
         console.error(`保存 ${entry.text} 失败:`, err);
@@ -244,6 +286,33 @@ export const PhotoWordRecognition = ({
     } else if (!target) {
       onClose();
     }
+  };
+
+  const updateEntry = (
+    id: string,
+    patch: Pick<PhotoWordEntry, 'text' | 'meanings' | 'selected'>,
+  ) => {
+    setEntries(previous => previous.map(entry => {
+      if (entry.id !== id) return entry;
+      // 手动改成别的词后，自动还原出的原形就不再适用，清掉以免又被覆盖回去
+      const nextText = patch.text.trim().toLowerCase();
+      const stillKnown = nextText === entry.text.trim().toLowerCase()
+        || (!!entry.lemma && nextText === entry.lemma.trim().toLowerCase());
+      return stillKnown
+        ? { ...entry, ...patch, meaningsEdited: true }
+        : { ...entry, ...patch, lemma: undefined, lemmaMeanings: undefined };
+    }));
+  };
+
+  // 「转化为原型」只改变展示与保存的内容；entries 始终保留照片里的原始词形，取消勾选即可复原
+  const { entries: displayEntries, merged } = useMemo(
+    () => (convertToLemma ? applyLemmaConversion(entries) : { entries, merged: 0 }),
+    [entries, convertToLemma],
+  );
+
+  const toggleConvertToLemma = (checked: boolean) => {
+    setConvertToLemma(checked);
+    writeConvertToLemmaPref(checked);
   };
 
   const isResults = step === 'results';
@@ -324,10 +393,10 @@ export const PhotoWordRecognition = ({
                       {imageSize && (
                         <svg viewBox={`0 0 ${imageSize.width} ${imageSize.height}`} preserveAspectRatio="none"
                           aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full">
-                          {entries.flatMap(entry => entry.polygons.map((polygon, index) => (
+                          {displayEntries.flatMap(entry => entry.polygons.map((polygon, index) => (
                             <polygon key={`${entry.id}:${index}`}
                               points={polygon.map(point => point.join(',')).join(' ')}
-                              className={entry.kind === 'phrase' ? 'fill-violet-500/20 stroke-violet-600' : 'fill-blue-500/15 stroke-blue-600'}
+                              className={entry.kind === 'phrase' ? 'fill-violet-500/20 stroke-violet-600 dark:fill-violet-400/25 dark:stroke-violet-400' : 'fill-blue-500/15 stroke-blue-600 dark:fill-blue-400/20 dark:stroke-blue-400'}
                               strokeWidth="2" vectorEffect="non-scaling-stroke" />
                           )))}
                         </svg>
@@ -338,48 +407,47 @@ export const PhotoWordRecognition = ({
 
                 <section className="min-w-0 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold">识别结果 ({entries.length})</h3>
-                    {entries.length > 0 && (
+                    <h3 className="text-base font-semibold">识别结果 ({displayEntries.length})</h3>
+                    {displayEntries.length > 0 && (
                       <Button size="sm" disabled={!!saving || loadingDefinitions} onClick={() => handleSave()}>
                         <Plus />
                         {saving === 'all' ? '正在添加…' : '全部添加'}
                       </Button>
                     )}
                   </div>
-                  {entries.length > 0 ? (
-                    <>
-                      <TagSelector allTagConfigs={allTagConfigs} selectedTags={selectedTags}
-                        onTagsChange={setSelectedTags} onTagsUpdate={onTagsUpdate} />
-                      {loadingDefinitions && <p role="status" className="text-sm text-muted-foreground">正在查询单词释义…</p>}
-                      <ul className="divide-y rounded-md border">
-                        {entries.map(entry => (
-                          <li key={entry.id} className="flex items-start justify-between gap-3 p-3">
-                            <div className="min-w-0 space-y-1 break-words text-sm">
-                              <p className="font-semibold">
-                                <span lang="en">{entry.text}</span>
-                                {entry.kind === 'phrase' && (
-                                  <span className="ml-2 rounded bg-violet-500/10 px-1.5 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">词组</span>
-                                )}
-                              </p>
-                              {entry.sourceText && (
-                                <p className="text-xs text-muted-foreground">原文 <span lang="en">{entry.sourceText}</span></p>
-                              )}
-                              {entry.meanings.length > 0 && (
-                                <p className="text-muted-foreground">{entry.meanings.map(meaning => meaning.content).join('、')}</p>
-                              )}
-                            </div>
-                            <Button size="sm" variant="outline" disabled={!!saving || (loadingDefinitions && entry.kind === 'word')}
-                              aria-label={`添加${entry.kind === 'phrase' ? '词组' : '单词'} ${entry.text}`}
-                              onClick={() => handleSave(entry)}>
-                              {saving === entry.id ? '添加中' : '添加'}
-                            </Button>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">没有可添加的单词或词组。</p>
-                  )}
+                  <TagSelector allTagConfigs={allTagConfigs} selectedTags={selectedTags}
+                    onTagsChange={setSelectedTags} onTagsUpdate={onTagsUpdate} />
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="photo-convert-lemma"
+                        checked={convertToLemma}
+                        onCheckedChange={checked => toggleConvertToLemma(checked === true)}
+                        disabled={!!saving}
+                      />
+                      <Label htmlFor="photo-convert-lemma" className="cursor-pointer font-normal">
+                        转化为原型
+                      </Label>
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      {convertToLemma
+                        ? merged > 0
+                          ? `已转为原型，合并了 ${merged} 个重复/变形词`
+                          : '变形词会换成原型，重复的会被合并'
+                        : '保留照片里的原始词形'}
+                    </span>
+                  </div>
+                  {loadingDefinitions && <p role="status" className="text-sm text-muted-foreground">正在查询单词释义…</p>}
+                  <PhotoWordResultList
+                    entries={displayEntries}
+                    saving={saving}
+                    loadingDefinitions={loadingDefinitions}
+                    disabled={!!saving}
+                    onSave={entry => handleSave(entry)}
+                    onUpdate={updateEntry}
+                    queryWord={queryWord}
+                    queryWordForms={queryWordForms}
+                  />
                 </section>
               </div>
             )}
