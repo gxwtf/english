@@ -19,6 +19,8 @@ import {
 } from '@/lib/spaced-repetition/weights';
 import { gradeResultToQuality, type SubQuestionGrade } from '@/lib/spaced-repetition/quality';
 import type { QuestionType } from '@/types/word';
+import { elapsedRatio } from '@/lib/spaced-repetition/study-queue';
+import { asStudyJson, lockStudyUser, readStudyQuestion, updateStudyProgress } from '@/lib/spaced-repetition/study-queue-store';
 
 /**
  * 题目批改完成后调用：从 questionContent + lastAnswer + gradingResult 反推
@@ -84,7 +86,21 @@ export async function recordReviewFromQuestion(questionId: string): Promise<void
 
   if (updates.length === 0) return;
 
-  // 批量更新 WordReviewState（事务）
+  if (readStudyQuestion(q.studyQueue)) {
+    await prisma.$transaction(async tx => {
+      await lockStudyUser(tx, user.userId);
+      const current = await tx.questionQueue.findUniqueOrThrow({ where: { id: q.id } });
+      const study = readStudyQuestion(current.studyQueue);
+      const attempt = q.answeredAt?.toISOString() ?? q.updatedAt.toISOString();
+      const currentAttempt = current.answeredAt?.toISOString() ?? current.updatedAt.toISOString();
+      if (!study || current.status !== 'ANSWERED' || currentAttempt !== attempt || study.gradedAt === attempt) return;
+      await updateStudyProgress(tx, user.userId, study, updates.map(({ wordId, quality }) => ({ wordId, correct: quality >= 3 })), new Date());
+      await tx.questionQueue.update({ where: { id: q.id }, data: { studyQueue: asStudyJson({ ...study, gradedAt: attempt }) } });
+    });
+    return;
+  }
+
+  // 历史题目与关闭队列时继续使用原有的即时复习记录。
   await prisma.$transaction(async (tx) => {
     // 遗忘权重 f(t) 以「答题时间」为基准，而不是题目生成/批改完成时间。
     // answeredAt 在用户提交答案时写入；缺失时（历史数据/异常）回退到当前时间。
@@ -152,24 +168,9 @@ export async function recordReviewFromQuestion(questionId: string): Promise<void
 }
 
 /**
- * 单词卡片「会 / 不会」标记：更新该词的复习状态（SM-2 + 错误权重）
- *
- * - 会（known=true）：quality=5，间隔前进，errorCount 衰减
- * - 不会（known=false）：quality=1，间隔重置，errorCount +1
- *
- * 更新后遗忘权重 f(t)、错误权重 g(e) 都会随之变化，影响后续加权抽词。
+ * 单词卡片「会 / 不会」：队列中每张核心词卡只记一次；旧练习即时更新。
  */
-export async function recordWordCardReview(
-  wordId: number,
-  known: boolean
-): Promise<{
-  wordId: number;
-  repetitions: number;
-  ef: number;
-  interval: number;
-  errorCount: number;
-  lastReviewedAt: string;
-}> {
+export async function recordWordCardReview(wordId: number, known: boolean, questionId?: string) {
   const user = await getAuthUser();
   if (!user) throw new Error('未登录');
 
@@ -183,6 +184,26 @@ export async function recordWordCardReview(
   const now = new Date();
 
   const saved = await prisma.$transaction(async (tx) => {
+    if (questionId) {
+      await lockStudyUser(tx, user.userId);
+      const question = await tx.questionQueue.findFirst({ where: { id: questionId, userId: user.userId, questionType: 'word-card' } });
+      if (!question) throw new Error('单词卡片不存在');
+      const study = readStudyQuestion(question.studyQueue);
+      if (study) {
+        if (!study.selections.some(entry => entry.wordId === wordId)) {
+          return { known, state: null }; // 关联词不是队列中的考察词
+        }
+        const previous = study.cardMarks?.[wordId];
+        if (previous === undefined) {
+          await updateStudyProgress(tx, user.userId, study, [{ wordId, correct: known }], now);
+          await tx.questionQueue.update({ where: { id: questionId }, data: {
+            studyQueue: asStudyJson({ ...study, cardMarks: { ...study.cardMarks, [wordId]: known } }),
+          } });
+        }
+        const state = await tx.wordReviewState.findUnique({ where: { userId_wordId: { userId: user.userId, wordId } } });
+        return { known: previous ?? known, state };
+      }
+    }
     const existing = await tx.wordReviewState.findUnique({
       where: { userId_wordId: { userId: user.userId, wordId } },
     });
@@ -196,7 +217,7 @@ export async function recordWordCardReview(
       ? decayErrorCount(existing?.errorCount ?? 1)
       : clampErrorCount((existing?.errorCount ?? 1) + 1);
 
-    return tx.wordReviewState.upsert({
+    const state = await tx.wordReviewState.upsert({
       where: { userId_wordId: { userId: user.userId, wordId } },
       update: {
         repetitions: newState.repetitions,
@@ -219,15 +240,13 @@ export async function recordWordCardReview(
         lastReviewedAt: now,
       },
     });
+    return { known, state };
   });
 
   return {
-    wordId: saved.wordId,
-    repetitions: saved.repetitions,
-    ef: saved.ef,
-    interval: saved.interval,
-    errorCount: saved.errorCount,
-    lastReviewedAt: (saved.lastReviewedAt ?? now).toISOString(),
+    known: saved.known,
+    interval: saved.state?.interval,
+    lastReviewedAt: saved.state?.lastReviewedAt?.toISOString(),
   };
 }
 
@@ -373,12 +392,7 @@ export async function getReviewStats(): Promise<{
   // 新词数 = 总词数 - 已复习词数
   const newWords = Math.max(0, total - reviewedCount);
 
-  // 到期词数：f(t) > 0.5 的词
-  // f(t) > 0.5 等价于 1 - e^(-elapsed/interval) > 0.5
-  // 等价于 e^(-elapsed/interval) < 0.5
-  // 等价于 -elapsed/interval < ln(0.5)
-  // 等价于 elapsed/interval > -ln(0.5) ≈ 0.693
-  // 等价于 elapsed > 0.693 × interval
+  // 和队列补词一致：距上次复习满一个复习间隔才算到期。
   const now = new Date();
   const allStates = await prisma.wordReviewState.findMany({
     where: { userId, word: wordWhere },
@@ -387,12 +401,9 @@ export async function getReviewStats(): Promise<{
 
   let due = 0;
   let errorTotal = 0;
-  const THRESHOLD = -Math.log(0.5);  // ≈ 0.693
-
   for (const s of allStates) {
     if (!s.lastReviewedAt) continue;
-    const elapsedDays = (now.getTime() - s.lastReviewedAt.getTime()) / (1000 * 60 * 60 * 24);
-    if (elapsedDays > THRESHOLD * s.interval) {
+    if (elapsedRatio(s, now) >= 1) {
       due++;
     }
     errorTotal += s.errorCount;

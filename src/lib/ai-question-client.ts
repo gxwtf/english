@@ -44,6 +44,11 @@ export async function dispatchQuestionGeneration(item: PendingQuestionItem): Pro
 /**
  * 从 sessionStorage 中取出指定题目的待生成项，并移除该项。
  */
+export function storePendingQuestion(item: PendingQuestionItem) {
+  const items = takeAllPendingQuestions();
+  sessionStorage.setItem('pendingQuestions', JSON.stringify([...items.filter(previous => previous.questionId !== item.questionId), item]));
+}
+
 export function takePendingQuestion(questionId: string): PendingQuestionItem | null {
   const raw = sessionStorage.getItem('pendingQuestions');
   if (!raw) return null;

@@ -1,13 +1,14 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { Edit2, Trash2, BookOpen, Link2, TrendingDown, AlertCircle, Scale } from 'lucide-react';
+import { Edit2, Trash2, BookOpen, Link2, CalendarClock } from 'lucide-react';
 import { Word, WordTag, TagConfig, RelatedWordType } from '@/types/word';
 import { COLOR_PRESETS } from '@/constants/word-tags';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { WordPronunciation } from '@/components/WordPronunciation';
+import { DAY_MS } from '@/lib/spaced-repetition/study-queue';
 import {
   Dialog,
   DialogContent,
@@ -26,7 +27,7 @@ interface WordCardProps {
   onDelete?: (id: number) => void;
   allTagConfigs: Record<WordTag, TagConfig>;
   onTagClick?: (tag: WordTag, isAdditive: boolean) => void;
-  weights?: { total: number; forgetting: number; error: number };
+  nextReviewAt?: number | null;
   readOnly?: boolean;
 }
 
@@ -39,7 +40,7 @@ export const WordCard = ({
   onDelete,
   allTagConfigs,
   onTagClick,
-  weights,
+  nextReviewAt,
   readOnly = false,
 }: WordCardProps) => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -226,24 +227,12 @@ export const WordCard = ({
             )}
           </div>
 
-          {/* 权重信息 */}
-          {weights && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-gray-200 dark:border-border text-xs text-muted-foreground">
-              <span className="flex items-center gap-1" title="总权重 = 遗忘权重 × 错误权重">
-                <Scale className="h-3 w-3" />
-                <span>总</span>
-                <span className="font-mono font-semibold text-gray-700 dark:text-gray-200">{weights.total.toFixed(2)}</span>
-              </span>
-              <span className="flex items-center gap-1" title="遗忘曲线权重 f(t) = 1 - e^(-elapsed/interval)">
-                <TrendingDown className="h-3 w-3" />
-                <span>遗忘</span>
-                <span className="font-mono font-semibold text-gray-700 dark:text-gray-200">{weights.forgetting.toFixed(2)}</span>
-              </span>
-              <span className="flex items-center gap-1" title="错误权重 g(e) = errorCount²">
-                <AlertCircle className="h-3 w-3" />
-                <span>错误</span>
-                <span className="font-mono font-semibold text-gray-700 dark:text-gray-200">{weights.error.toFixed(2)}</span>
-              </span>
+          {nextReviewAt !== undefined && (
+            <div className="flex items-center gap-1 border-t border-border pt-2 text-xs text-muted-foreground">
+              <CalendarClock className="size-3" />
+              {nextReviewAt === null ? '暂无下次复习日期' : nextReviewAt <= Date.now()
+                ? '已到复习时间'
+                : `约 ${Math.ceil((nextReviewAt - Date.now()) / DAY_MS)} 天后复习`}
             </div>
           )}
           </div>

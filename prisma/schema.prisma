@@ -16,6 +16,8 @@ model User {
   realName          String?
   aiSettings        Json?
   reviewSettings    Json?
+  studyQueueSettings Json?
+  studyQueues        StudyQueue[]
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
   questions         QuestionQueue[]
@@ -110,6 +112,7 @@ model QuestionQueue {
   updatedAt          DateTime       @updatedAt
   gradingResult      Json?
   relatedWordEntries Json?
+  studyQueue         Json?
   user               User           @relation(fields: [userId], references: [userId], onDelete: Cascade)
 }
 
@@ -217,8 +220,20 @@ model WritingEntryTag {
   @@unique([writingEntryId, tagId])
 }
 
+/// 当前背词队列，按账号和复习范围独立保存。
+model StudyQueue {
+  userId       Int
+  scope        String
+  entries      Json
+  avoidWordIds Int[]     @default([])
+  graduated    Int       @default(0)
+  user         User     @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@id([userId, scope])
+}
+
 /// 单词复习状态（每个用户 × 每个单词一行）
-/// 用于 SM-2 间隔重复算法 + 错误次数加权抽样
+/// 用于长期复习间隔；errorCount 保留历史统计，不参与队列抽词。
 model WordReviewState {
   id              Int       @id @default(autoincrement())
   userId          Int

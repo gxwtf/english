@@ -22,9 +22,7 @@ import { normalizeMeanings } from '@/lib/meanings';
 type MarkResult = 'known' | 'unknown';
 
 interface WordCardState {
-  repetition: number;
   interval: number;
-  errorCount: number;
   lastReviewedAt: string;
 }
 
@@ -300,7 +298,7 @@ export function WordCardAnswer({
       ? wordIdRemap[currentCard.wordId] ?? currentCard.wordId
       : null;
 
-  // 标记「会 / 不会」并同步更新复习状态（遗忘曲线 + 错误权重）
+  // 标记「会 / 不会」，队列词在毕业时才更新长期复习时间。
   const handleMark = useCallback(async (known: boolean) => {
     const card = cards[currentIndex];
     if (!card || card.wordId == null || saving) return;
@@ -308,17 +306,12 @@ export function WordCardAnswer({
     setSaving(true);
     try {
       const wordId = wordIdRemap[card.wordId] ?? card.wordId;
-      const state = await recordWordCardReview(wordId, known);
-      setMarks(prev => ({ ...prev, [card.id]: known ? 'known' : 'unknown' }));
-      setCardStates(prev => ({
-        ...prev,
-        [card.id]: {
-          repetition: state.repetitions,
-          interval: state.interval,
-          errorCount: state.errorCount,
-          lastReviewedAt: state.lastReviewedAt,
-        },
-      }));
+      const state = await recordWordCardReview(wordId, known, questionId);
+      setMarks(prev => ({ ...prev, [card.id]: state.known ? 'known' : 'unknown' }));
+      if (state.lastReviewedAt && state.interval !== undefined) {
+        const cardState = { interval: state.interval, lastReviewedAt: state.lastReviewedAt };
+        setCardStates(prev => ({ ...prev, [card.id]: cardState }));
+      }
       onSubmitted?.();
       // 标记后自动翻到下一张
       if (currentIndex < cards.length - 1) {
@@ -329,7 +322,7 @@ export function WordCardAnswer({
     } finally {
       setSaving(false);
     }
-  }, [cards, currentIndex, saving, onSubmitted, switchToCard, wordIdRemap]);
+  }, [cards, currentIndex, saving, onSubmitted, questionId, switchToCard, wordIdRemap]);
 
   // 「太简单了，从单词本删去」
   const handleRemoveFromWordbook = useCallback(async () => {
@@ -618,17 +611,16 @@ export function WordCardAnswer({
             会
           </Button>
         </div>
-        {marks[currentCard.id] && cardStates[currentCard.id] && (
+        {marks[currentCard.id] && (
           <p className="text-center text-xs text-muted-foreground">
             {marks[currentCard.id] === 'known' ? '已标记「会」' : '已标记「不会」'}
-            {' · '}
-            下次复习约 {(() => {
-              const s = cardStates[currentCard.id];
-              const next = new Date(s.lastReviewedAt).getTime() + s.interval * 24 * 60 * 60 * 1000;
-              return Math.max(0, Math.ceil((next - Date.now()) / (1000 * 60 * 60 * 24)));
-            })()} 天后
-            {' · '}
-            错误权重 e={cardStates[currentCard.id].errorCount}
+            {(() => {
+              const state = cardStates[currentCard.id];
+              if (!state) return '';
+              const day = 86_400_000;
+              const days = Math.ceil((new Date(state.lastReviewedAt).getTime() + state.interval * day - Date.now()) / day);
+              return days > 0 ? ` · 约 ${days} 天后复习` : '';
+            })()}
           </p>
         )}
 

@@ -1,11 +1,9 @@
 /**
- * 权重计算工具
+ * 复习状态的数值工具
  *
- * 二维混合权重：totalWeight = f(t) × g(e)
- *   - f(t) = 1 - e^(-elapsed/interval)  遗忘曲线权重
- *   - g(e) = e²                          错误权重（e 初值 1）
- *
- * 数值溢出防护：所有因子都有 clamp
+ * 抽词已改为「k 窗口队列」（见 study-queue.ts），不再按 totalWeight 加权抽样：
+ * 到期与否只看 elapsed / interval（见 elapsedRatio），错误次数只在队列里以 err 计。
+ * 这里保留 clamp 工具（SM-2 与复习记录需要）和历史权重函数，供统计与兼容使用。
  */
 
 export const WeightsConfig = {
