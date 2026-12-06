@@ -14,6 +14,8 @@ const STORAGE_KEY_ALLOW_FORM_CHANGE = 'ai-question-allow-form-change';
 const STORAGE_KEY_USE_SPACED_REPETITION = 'ai-question-use-spaced-repetition';
 const STORAGE_KEY_WORD_CARD_AI_SENTENCES = 'ai-question-word-card-ai-sentences';
 const STORAGE_KEY_WORD_CARD_COLLAPSED_SENTENCES = 'ai-question-word-card-collapsed-sentences';
+const STORAGE_KEY_WORD_CARD_AUTO_PLAY = 'ai-question-word-card-auto-play';
+const STORAGE_KEY_WORD_CARD_ACCENT = 'ai-question-word-card-accent';
 
 export type QuestionGenerationOptions = {
   type: QuestionType;
@@ -126,6 +128,18 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
     const stored = localStorage.getItem(STORAGE_KEY_WORD_CARD_COLLAPSED_SENTENCES);
     return stored === 'true';
   });
+  const [wordCardAutoPlay, setWordCardAutoPlay] = useState<boolean>(() => {
+    // 「自动播放读音」默认关闭：开启后卡片正面自动朗读，避免默认打扰
+    if (typeof window === 'undefined') return false;
+    const stored = localStorage.getItem(STORAGE_KEY_WORD_CARD_AUTO_PLAY);
+    return stored === 'true';
+  });
+  const [wordCardAccent, setWordCardAccent] = useState<'uk' | 'us'>(() => {
+    // 自动朗读口音，缺省美音
+    if (typeof window === 'undefined') return 'us';
+    const stored = localStorage.getItem(STORAGE_KEY_WORD_CARD_ACCENT);
+    return stored === 'uk' ? 'uk' : 'us';
+  });
 
   // Persist checkbox values to localStorage
   useEffect(() => {
@@ -148,6 +162,14 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
     if (typeof window === 'undefined') return;
     localStorage.setItem(STORAGE_KEY_WORD_CARD_COLLAPSED_SENTENCES, String(wordCardCollapsedSentences));
   }, [wordCardCollapsedSentences]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(STORAGE_KEY_WORD_CARD_AUTO_PLAY, String(wordCardAutoPlay));
+  }, [wordCardAutoPlay]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem(STORAGE_KEY_WORD_CARD_ACCENT, wordCardAccent);
+  }, [wordCardAccent]);
 
   // 当可用单词池变化时，自动将各题型的题目数量调整到合法范围
   useEffect(() => {
@@ -286,6 +308,9 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
         aiSentences: wordCardAiSentences,
         // 没有 AI 例句时「点击查看例句」无意义，不写入选项
         sentencesCollapsed: wordCardAiSentences && wordCardCollapsedSentences,
+        // 自动播放读音
+        autoPlayAudio: wordCardAutoPlay,
+        accent: wordCardAccent,
       };
     }
     onGenerate(options);
@@ -762,6 +787,48 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
                   </span>
                 </span>
               </label>
+              <label className="flex items-start gap-3 cursor-pointer select-none mt-3">
+                <Checkbox
+                  id="word-card-auto-play"
+                  checked={wordCardAutoPlay}
+                  onCheckedChange={(checked) => setWordCardAutoPlay(!!checked)}
+                  className="mt-0.5"
+                />
+                <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+                  自动播放单词读音
+                  <span className="block text-xs text-muted-foreground mt-0.5">
+                    — 显示卡片正面时自动朗读该单词
+                  </span>
+                </span>
+              </label>
+              {wordCardAutoPlay && (
+                <div className="flex items-center gap-3 mt-3">
+                  <span className="text-sm text-gray-700 dark:text-gray-300 shrink-0">口音</span>
+                  <div className="inline-flex rounded-lg border border-gray-200 dark:border-border overflow-hidden">
+                    {(['uk', 'us'] as const).map((a) => {
+                      const selected = wordCardAccent === a;
+                      return (
+                        <button
+                          key={a}
+                          type="button"
+                          onClick={() => setWordCardAccent(a)}
+                          aria-pressed={selected}
+                          className={`px-3.5 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                            selected
+                              ? 'bg-gradient-to-r from-brand-crimson to-brand-deep-red text-white'
+                              : 'bg-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-muted'
+                          }`}
+                        >
+                          {a === 'uk' ? '英音' : '美音'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    自动播放使用选中的口音
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

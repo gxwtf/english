@@ -1,8 +1,49 @@
 import { ensureOcrServiceReady, releaseOcrService } from '@/lib/ocr-service-manager';
 
+export interface PhotoWordOccurrence {
+  id: string;
+  text: string;
+  polygon: [number, number][];
+  decision: 'auto' | 'confirm';
+}
+
+export interface PhotoPhraseOccurrence {
+  wordIds: string[];
+}
+
+interface PhotoOcrV2Result {
+  status: 'ok' | 'partial' | 'retake';
+  width: number;
+  height: number;
+  words: (Omit<PhotoWordOccurrence, 'decision'> & { decision: 'auto' | 'confirm' | 'reject' })[];
+  phrases?: PhotoPhraseOccurrence[];
+  stagesMs: { prepare: number; mask: number; ocr: number; align: number; review: number };
+  latencyMs: number;
+}
+
+export async function recognizePhotoV2(image: string): Promise<PhotoOcrV2Result> {
+  const ocrUrl = await ensureOcrServiceReady();
+  try {
+    const response = await fetch(`${ocrUrl.replace(/\/$/, '')}/v2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image, markMode: 'highlight' }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.status === 400 || response.status === 413) {
+      throw new Error('图片无法读取或太大，请重新选择');
+    }
+    if (!response.ok) throw new Error(`OCR v2 returned ${response.status}`);
+    return await response.json() as PhotoOcrV2Result;
+  } finally {
+    releaseOcrService();
+  }
+}
+
 export interface OCRWordResult {
   text: string;
   bbox: { x0: number; y0: number; x1: number; y1: number };
+  polygon?: PhotoWordOccurrence['polygon'];
   confidence: number;
   isHighlighted: boolean;
   highlightRatio: number;
@@ -10,6 +51,7 @@ export interface OCRWordResult {
 
 export interface OCRResult {
   words: OCRWordResult[];
+  imageSize?: { width: number; height: number };
   highlightedWords: string[];
   fullText: string;
   timing: {
@@ -84,6 +126,7 @@ export async function recognizeHighlightedImage(imageBuffer: Buffer): Promise<OC
       words.push({
         text: cleaned,
         bbox: w.bbox,
+        polygon: w.polygon,
         confidence: w.confidence,
         isHighlighted: w.isHighlighted,
         highlightRatio: w.highlightRatio,
@@ -95,6 +138,7 @@ export async function recognizeHighlightedImage(imageBuffer: Buffer): Promise<OC
 
     return {
       words,
+      imageSize: data.width > 0 && data.height > 0 ? { width: data.width, height: data.height } : undefined,
       highlightedWords,
       fullText: data.fullText || '',
       timing: data.timing || {},

@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef, useMemo, useEffect, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RotateCcw, Check, X, Trash2, Undo2, Loader2, Eye, BookOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { WordPronunciation } from '@/components/WordPronunciation';
+import { WordPronunciation, type PronunciationAccent } from '@/components/WordPronunciation';
 import type { WordCardItem, WordCardSentenceStatus } from '@/actions/ai-question/word-card';
 import { recordWordCardReview } from '@/actions/review';
 import {
@@ -41,6 +41,10 @@ interface WordCardAnswerProps {
   sentencesCollapsed?: boolean;
   /** 出题来源单词本；undefined 表示旧题目。null 表示全部单词本 */
   sourceWordbookIds?: number[] | null;
+  /** 自动播放单词读音：显示卡片正面时自动朗读（旧题目无此字段） */
+  autoPlayAudio?: boolean;
+  /** 自动朗读使用的口音：uk=英音，us=美音（缺省美音） */
+  accent?: PronunciationAccent;
 }
 
 /** 已触发例句生成的题目（模块级，防止同一页面会话重复 dispatch） */
@@ -109,6 +113,8 @@ export function WordCardAnswer({
   aiSentencesFailedCount,
   sentencesCollapsed,
   sourceWordbookIds,
+  autoPlayAudio,
+  accent,
 }: WordCardAnswerProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
@@ -458,6 +464,8 @@ export function WordCardAnswer({
               size="lg"
               tone="onDark"
               className="mb-3 lg:mb-4"
+              autoPlay={!!autoPlayAudio}
+              autoPlayAccent={accent ?? 'us'}
             />
             {removedCards[currentCard.id] ? (
               <div className="text-sm lg:text-lg opacity-80">已从单词本删除（可撤回）</div>

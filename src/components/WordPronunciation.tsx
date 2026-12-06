@@ -31,6 +31,10 @@ interface WordPronunciationProps {
   /** 词典里已有的音标（有道没返回时兜底，例如添加单词弹窗） */
   fallbackPhonetic?: string | null;
   className?: string;
+  /** 是否在单词变化时自动朗读。自动播放被浏览器拦截或网络失败时静默忽略，由手动喇叭兜底。 */
+  autoPlay?: boolean;
+  /** 自动朗读使用的口音：uk=英音，us=美音（缺省美音） */
+  autoPlayAccent?: PronunciationAccent;
 }
 
 const SIZE_CLASSES: Record<
@@ -128,6 +132,8 @@ export function WordPronunciation({
   tone = 'default',
   fallbackPhonetic,
   className = '',
+  autoPlay = false,
+  autoPlayAccent = 'us',
 }: WordPronunciationProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -181,6 +187,29 @@ export function WordPronunciation({
     },
     [text],
   );
+
+  // 自动朗读：单词变化时按指定口音播放。
+  // 浏览器 autoplay 策略或网络失败时静默忽略，不打扰用户（手动喇叭兜底）。
+  useEffect(() => {
+    if (!autoPlay || !text) return;
+    const accent: PronunciationAccent = autoPlayAccent === 'uk' ? 'uk' : 'us';
+    const audio = audioRef.current;
+    if (!audio) return;
+    let cancelled = false;
+    audio.src = `/api/pronunciation?word=${encodeURIComponent(text)}&accent=${accent}`;
+    audio.load();
+    audio
+      .play()
+      .then(() => {
+        if (!cancelled) setPlaying(accent);
+      })
+      .catch(() => {
+        // 忽略自动播放失败
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoPlay, autoPlayAccent, text]);
 
   if (!text) return null;
 

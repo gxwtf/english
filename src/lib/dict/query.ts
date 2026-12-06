@@ -111,6 +111,17 @@ export function getLoadedDictPath(): string | null {
     return dictPath;
 }
 
+export function queryPhrase(phrase: string): DictionaryEntry | null {
+    const text = phrase.trim();
+    const exact = query(text);
+    if (exact) return exact;
+
+    const headEnd = text.indexOf(' ');
+    if (headEnd === -1) return null;
+    const base = getDict()?.getVerbBase(text.slice(0, headEnd));
+    return base ? query(base + text.slice(headEnd)) : null;
+}
+
 export function query(word: string): DictionaryEntry | null {
     const dictionary = getDict();
     if (!dictionary) return null;
