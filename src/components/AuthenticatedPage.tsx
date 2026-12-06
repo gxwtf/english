@@ -12,7 +12,6 @@ import { WordCard } from '@/components/WordCard';
 import { WordModal } from '@/components/WordModal';
 import { AIQuestionTypeSelector, type QuestionGenerationOptions } from '@/components/AIQuestionTypeSelector';
 import {
-  QuestionType,
   Word,
   WordTag,
   TagConfig,
@@ -25,21 +24,13 @@ import { saveWord as saveWordAction, deleteWords as deleteWordsAction, updateWor
 import { loadWordbooks, copyWordsToWordbook, moveWordsToWordbook } from '@/actions/wordbooks';
 import { WordbookTransferDialog } from '@/components/WordbookTransferDialog';
 import { toast } from '@/hooks/use-toast';
-import {
-  enqueuePendingFillBlank,
-  enqueuePendingTranslate,
-  enqueuePendingMeaningSelect,
-  enqueuePendingMeaningSelectEn,
-  enqueuePendingDefinitionFillBlank,
-  enqueuePendingWordSelectTranslate,
-  createWordCardQuestion,
-} from '@/actions/ai-question';
-import { selectWordsForQuestion, type RelatedWordEntry } from '@/lib/word-selection';
+import { createStudyPractice } from '@/actions/study-queue';
+import { storePendingQuestion } from '@/lib/ai-question-client';
 import { generateWordbookPdf } from '@/lib/pdf-generator';
 import { fuzzySearchWords } from '@/lib/word-search';
 import { useRouter } from 'next/navigation';
 import { getBatchReviewStates } from '@/actions/review';
-import { forgettingWeight, errorWeight, totalWeight } from '@/lib/spaced-repetition/weights';
+import { DAY_MS } from '@/lib/spaced-repetition/study-queue';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -74,6 +65,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
   const [selectMode, setSelectMode] = useState(false);
   const [pageSize, setPageSize] = useState<number>(20);
   const [currentPage, setCurrentPage] = useState(1);
+  const generatingRef = useRef(false);
   const rangeFirstEndpoint = useRef<number | null>(null);
   const rangeSelectModeRef = useRef(false);
   const selectModeRef = useRef(false);
@@ -516,146 +508,24 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
       setExportingWords(false);
     }
   };
-  // 单词卡片直接生成（不需要 AI）；AI 例句由卡片页后台逐词补全
-  const handleCreateWordCard = async (selectedWords: Word[], includeRelatedWords?: boolean, useSpacedRepetition?: boolean, cardCount?: number, aiSentences?: boolean, sentencesCollapsed?: boolean) => {
+  const handleSelectQuestionType = async (options: QuestionGenerationOptions) => {
+    if (generatingRef.current) return;
+    generatingRef.current = true;
+    setShowAISelector(false);
+    const wordIds = selectedWordIds.length > 0 ? selectedWordIds : filteredAndSortedWords.map(word => word.id);
     try {
-      const neededCount = Math.max(
-        1,
-        Math.min(cardCount ?? selectedWords.length, selectedWords.length)
-      );
-      const { wordIds, relatedWordEntries } = await selectWordsForQuestion(
-        selectedWords, neededCount, includeRelatedWords, useSpacedRepetition
-      );
-      const result = await createWordCardQuestion(wordIds, relatedWordEntries, {
-        aiSentences: !!aiSentences,
-        sentencesCollapsed: !!sentencesCollapsed,
-        // 来源单词本："所有单词"视图（wordbookId 为 undefined）时为全部单词本
-        sourceWordbookIds: wordbookId != null ? [wordbookId] : null,
-      });
+      const result = await createStudyPractice({ bookIds: wordbookId == null ? null : [wordbookId], wordIds }, options);
+      if (!result.ok) {
+        toast({ title: result.message });
+        return;
+      }
+      if (result.pending) storePendingQuestion(result.pending);
       router.push(`/practice/${result.id}`);
     } catch (error) {
-      console.error('创建单词卡片异常:', error);
-    }
-  };
-
-  const handleSelectQuestionType = async (options: QuestionGenerationOptions) => {
-    setShowAISelector(false);
-
-    // 获取生效的单词池（选中单词；未选中时为筛选后的全部单词）
-    const selectedWords = selectedWordIds.length > 0
-      ? words.filter(w => selectedWordIds.includes(w.id))
-      : filteredAndSortedWords;
-
-    // 单词卡片直接生成，不需要 AI
-    if (options.type === 'word-card') {
-      handleCreateWordCard(
-        selectedWords,
-        options.includeRelatedWords,
-        options.useSpacedRepetition,
-        options.wordCard?.n,
-        options.wordCard?.aiSentences,
-        options.wordCard?.sentencesCollapsed
-      );
-      return;
-    }
-
-    // 计算需要的单词数量
-    let neededCount: number;
-    if (options.type === 'fill-blank') {
-      const fillBlankOptions = options.fillBlank ?? { n: 5, m: 0 };
-      neededCount = fillBlankOptions.n + fillBlankOptions.m;
-    } else if (options.type === 'translate') {
-      const translateOptions = options.translate ?? { n: 5 };
-      neededCount = translateOptions.n;
-    } else if (options.type === 'meaning-select') {
-      const meaningSelectOptions = options.meaningSelect ?? { n: 5 };
-      neededCount = meaningSelectOptions.n ?? 5;
-    } else if (options.type === 'meaning-select-en') {
-      const meaningSelectEnOptions = options.meaningSelectEn ?? { n: 5 };
-      neededCount = meaningSelectEnOptions.n ?? 5;
-    } else if (options.type === 'definition-fill-blank') {
-      const definitionFillBlankOptions = options.definitionFillBlank ?? { n: 5, m: 0 };
-      neededCount = definitionFillBlankOptions.n + definitionFillBlankOptions.m;
-    } else if (options.type === 'word-select-translate') {
-      const wordSelectTranslateOptions = options.wordSelectTranslate ?? { n: 5, m: 0 };
-      neededCount = wordSelectTranslateOptions.n + wordSelectTranslateOptions.m;
-    } else {
-      neededCount = 5;
-    }
-
-    // 使用抽词逻辑获取需要的单词 ID 列表和关联词信息（加权抽样：遗忘曲线 × 错误权重）
-    const { wordIds, relatedWordEntries } = await selectWordsForQuestion(
-      selectedWords, neededCount, options.includeRelatedWords, options.useSpacedRepetition
-    );
-
-    createQuestionAndProcess(options, wordIds, relatedWordEntries);
-  };
-
-  // 创建题目并跳转到题目页面
-  const createQuestionAndProcess = async (options: QuestionGenerationOptions, wordIds: number[], relatedWordEntries: RelatedWordEntry[]) => {
-    try {
-      // 1. 先创建占位题目（GENERATING 状态），让用户能在队列中看到"生成中"
-      const fillBlankOptions = options.type === 'fill-blank'
-        ? (options.fillBlank ?? { n: 5, m: 0 })
-        : { n: 5, m: 0 };
-
-      let pendingItem;
-      let questionType: QuestionType;
-      switch (options.type) {
-        case 'fill-blank': {
-          pendingItem = await enqueuePendingFillBlank(wordIds, fillBlankOptions, options.deepThinking, relatedWordEntries);
-          questionType = 'fill-blank';
-          break;
-        }
-        case 'translate': {
-          const translateOptions = options.translate ?? { n: 5 };
-          pendingItem = await enqueuePendingTranslate(wordIds, translateOptions, options.deepThinking, relatedWordEntries);
-          questionType = 'translate';
-          break;
-        }
-        case 'meaning-select': {
-          pendingItem = await enqueuePendingMeaningSelect(wordIds, options.meaningSelect, options.deepThinking, relatedWordEntries);
-          questionType = 'meaning-select';
-          break;
-        }
-        case 'meaning-select-en': {
-          pendingItem = await enqueuePendingMeaningSelectEn(wordIds, options.meaningSelectEn, options.deepThinking, relatedWordEntries);
-          questionType = 'meaning-select-en';
-          break;
-        }
-        case 'definition-fill-blank': {
-          const definitionFillBlankOptions = options.definitionFillBlank ?? { n: 5, m: 0 };
-          pendingItem = await enqueuePendingDefinitionFillBlank(wordIds, definitionFillBlankOptions, options.deepThinking, relatedWordEntries);
-          questionType = 'definition-fill-blank';
-          break;
-        }
-        case 'word-select-translate': {
-          const wordSelectTranslateOptions = options.wordSelectTranslate ?? { n: 5, m: 0 };
-          pendingItem = await enqueuePendingWordSelectTranslate(wordIds, wordSelectTranslateOptions, options.deepThinking, relatedWordEntries);
-          questionType = 'word-select-translate';
-          break;
-        }
-        default: {
-          throw new Error(`不支持的题目类型: ${options.type}`);
-        }
-      }
-
-      // 2. 跳转到题目页面，practice 页面会根据 sessionStorage 中的 pendingQuestions
-      //    触发 AI 生成，同时自动刷新队列以获取 GENERATING 状态。
-      const pendingItemData = {
-        questionId: pendingItem.id,
-        questionType,
-        wordIds,
-        options,
-        relatedWordEntries,
-      };
-      const existing = JSON.parse(sessionStorage.getItem('pendingQuestions') || '[]');
-      existing.push(pendingItemData);
-      sessionStorage.setItem('pendingQuestions', JSON.stringify(existing));
-
-      router.push(`/practice/${pendingItem.id}`);
-    } catch (error) {
-      console.error('创建题目异常:', error);
+      console.error('创建复习题目失败:', error);
+      toast({ title: '创建练习失败，请稍后重试', variant: 'destructive' });
+    } finally {
+      generatingRef.current = false;
     }
   };
 
@@ -861,10 +731,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
             <div className="space-y-3">
               {paginatedWords.map((word) => {
                 const state = wordReviewStates.get(word.id) ?? null;
-                const now = new Date();
-                const f = state ? forgettingWeight(state, now) : 1.0;
-                const g = state ? errorWeight(state.errorCount) : 1.0;
-                const w = totalWeight(state, now);
+                const nextReviewAt = state?.lastReviewedAt ? state.lastReviewedAt.getTime() + state.interval * DAY_MS : null;
                 return (
                   <WordCard
                     key={word.id}
@@ -879,7 +746,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
                     onDelete={handleDeleteWord}
                     allTagConfigs={allTagConfigs}
                     onTagClick={handleTagClick}
-                    weights={{ total: w, forgetting: f, error: g }}
+                    nextReviewAt={nextReviewAt}
                     readOnly={readOnly}
                   />
                 );
@@ -921,6 +788,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
         isOpen={showAISelector}
         onClose={() => setShowAISelector(false)}
         onGenerate={handleSelectQuestionType}
+        studySource={{ bookIds: wordbookId == null ? null : [wordbookId] }}
         maxWords={effectiveWords.length}
         relatedWordsCount={relatedWordsCount}
         selectionHint={selectedWordIds.length === 0 ? `未选择单词，将复习当前筛选后的全部 ${filteredAndSortedWords.length} 个单词` : null}

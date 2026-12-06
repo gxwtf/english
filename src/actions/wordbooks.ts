@@ -170,7 +170,7 @@ export async function previewDeleteWordbook(
 
 // 删除单词本
 // 仅属于该单词本的单词会被一并删除；被其他单词本共享的单词只解除关联并保留
-export async function deleteWordbook(id: number): Promise<{ success: boolean; deletedWords: number }> {
+export async function deleteWordbook(id: number): Promise<{ success: boolean; deletedWords: number; scope: string }> {
   const user = await getAuthUser();
   if (!user) throw new Error('未登录');
 
@@ -180,6 +180,10 @@ export async function deleteWordbook(id: number): Promise<{ success: boolean; de
   if (!wordbook) throw new Error('单词本不存在');
 
   return prisma.$transaction(async (tx) => {
+    // 整个单词本要没了，它自己的队列也一起清掉（没删掉的共享单词，之后重新入队即可）
+    await tx.studyQueue.deleteMany({
+      where: { userId: user.userId, scope: `book:${id}` },
+    });
     // 该单词本内的所有单词
     const links = await tx.wordbookWord.findMany({
       where: { wordbookId: id },
@@ -224,7 +228,7 @@ export async function deleteWordbook(id: number): Promise<{ success: boolean; de
       where: { id },
     });
 
-    return { success: true, deletedWords };
+    return { success: true, deletedWords, scope: `book:${id}` };
   });
 }
 

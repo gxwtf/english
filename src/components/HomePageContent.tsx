@@ -24,16 +24,8 @@ import { getReviewStats } from '@/actions/review';
 import { loadReviewSettings } from '@/actions/review-settings';
 import { loadWordbooks } from '@/actions/wordbooks';
 import { storage } from '@/lib/storage';
-import { selectWordsForQuestion } from '@/lib/word-selection';
-import {
-  enqueuePendingFillBlank,
-  enqueuePendingTranslate,
-  enqueuePendingMeaningSelect,
-  enqueuePendingMeaningSelectEn,
-  enqueuePendingDefinitionFillBlank,
-  enqueuePendingWordSelectTranslate,
-  createWordCardQuestion,
-} from '@/actions/ai-question';
+import { createStudyPractice } from '@/actions/study-queue';
+import { storePendingQuestion } from '@/lib/ai-question-client';
 import { Word, Wordbook } from '@/types/word';
 
 const RING_RADIUS = 42;
@@ -140,156 +132,24 @@ export function HomePageContent() {
     }
   };
 
-  // 根据所选题型计算需要抽取的单词数量
-  const computeNeededCount = (options: QuestionGenerationOptions, fallback: number): number => {
-    switch (options.type) {
-      case 'fill-blank': {
-        const o = options.fillBlank ?? { n: 5, m: 0 };
-        return o.n + (o.m ?? 0);
-      }
-      case 'translate': {
-        const o = options.translate ?? { n: 5 };
-        return o.n;
-      }
-      case 'meaning-select': {
-        const o = options.meaningSelect ?? { n: 5 };
-        return o.n ?? 5;
-      }
-      case 'meaning-select-en': {
-        const o = options.meaningSelectEn ?? { n: 5 };
-        return o.n ?? 5;
-      }
-      case 'definition-fill-blank': {
-        const o = options.definitionFillBlank ?? { n: 5, m: 0 };
-        return o.n + (o.m ?? 0);
-      }
-      case 'word-select-translate': {
-        const o = options.wordSelectTranslate ?? { n: 5, m: 0 };
-        return o.n + (o.m ?? 0);
-      }
-      default:
-        return fallback;
-    }
-  };
-
-  // 按所选题型创建复习题
   const handleSelectQuestionType = async (options: QuestionGenerationOptions) => {
     if (reviewing) return;
     setShowTypeSelector(false);
     setReviewing(true);
     setReviewError('');
     try {
-      const words = allWords ?? (await storage.loadWords(scopeWordbookIds ?? undefined));
-      if (words.length === 0) {
-        setReviewError('还没有添加任何单词');
-        setReviewing(false);
+      const words = allWords ?? await storage.loadWords(scopeWordbookIds ?? undefined);
+      const result = await createStudyPractice({ bookIds: scopeWordbookIds, wordIds: words.map(word => word.id) }, options);
+      if (!result.ok) {
+        setReviewError(result.message);
         return;
       }
-
-      // 单词卡片直接生成，不需要 AI；AI 例句由卡片页后台逐词补全
-      if (options.type === 'word-card') {
-        const cardCount = Math.max(
-          1,
-          Math.min(options.wordCard?.n ?? words.length, words.length)
-        );
-        const { wordIds, relatedWordEntries } = await selectWordsForQuestion(
-          words,
-          cardCount,
-          options.includeRelatedWords,
-          options.useSpacedRepetition
-        );
-        const wordCardResult = await createWordCardQuestion(wordIds, relatedWordEntries, {
-          aiSentences: !!options.wordCard?.aiSentences,
-          sentencesCollapsed: !!options.wordCard?.sentencesCollapsed,
-          // 来源单词本：一键复习范围（custom 为指定单词本，all 为全部单词本）
-          sourceWordbookIds: scopeWordbookIds ?? null,
-        });
-        router.push(`/practice/${wordCardResult.id}`);
-        return;
-      }
-
-      const neededCount = Math.max(
-        1,
-        Math.min(computeNeededCount(options, 5), words.length)
-      );
-      const { wordIds, relatedWordEntries } = await selectWordsForQuestion(
-        words,
-        neededCount,
-        options.includeRelatedWords,
-        options.useSpacedRepetition
-      );
-
-      let pendingItem;
-      switch (options.type) {
-        case 'fill-blank':
-          pendingItem = await enqueuePendingFillBlank(
-            wordIds,
-            options.fillBlank ?? { n: 5, m: 0 },
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        case 'translate':
-          pendingItem = await enqueuePendingTranslate(
-            wordIds,
-            options.translate ?? { n: 5 },
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        case 'meaning-select':
-          pendingItem = await enqueuePendingMeaningSelect(
-            wordIds,
-            options.meaningSelect,
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        case 'meaning-select-en':
-          pendingItem = await enqueuePendingMeaningSelectEn(
-            wordIds,
-            options.meaningSelectEn,
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        case 'definition-fill-blank':
-          pendingItem = await enqueuePendingDefinitionFillBlank(
-            wordIds,
-            options.definitionFillBlank ?? { n: 5, m: 0 },
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        case 'word-select-translate':
-          pendingItem = await enqueuePendingWordSelectTranslate(
-            wordIds,
-            options.wordSelectTranslate ?? { n: 5, m: 0 },
-            options.deepThinking,
-            relatedWordEntries
-          );
-          break;
-        default:
-          throw new Error(`不支持的题目类型: ${options.type}`);
-      }
-
-      const pendingItemData = {
-        questionId: pendingItem.id,
-        questionType: options.type,
-        wordIds,
-        options,
-        relatedWordEntries,
-      };
-      const existing = JSON.parse(
-        sessionStorage.getItem('pendingQuestions') || '[]'
-      );
-      existing.push(pendingItemData);
-      sessionStorage.setItem('pendingQuestions', JSON.stringify(existing));
-
-      router.push(`/practice/${pendingItem.id}`);
+      if (result.pending) storePendingQuestion(result.pending);
+      router.push(`/practice/${result.id}`);
     } catch (error) {
       console.error('创建复习题目失败:', error);
       setReviewError('生成复习题目失败，请稍后重试');
+    } finally {
       setReviewing(false);
     }
   };
@@ -407,7 +267,7 @@ export function HomePageContent() {
                   ? '还没有添加任何单词'
                   : learning > 0
                     ? `有 ${learning} 个单词等待学习，选择出题类型即可开始`
-                    : '选择出题类型，按遗忘曲线巩固你的单词'}
+                    : '选择出题类型，把那批词再过一遍'}
             </p>
 
             <button
@@ -427,6 +287,13 @@ export function HomePageContent() {
                 </>
               )}
             </button>
+
+            {hasWords && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                队列按单词本分开：这里是{scopeWordbookIds?.length ? '所选范围合计' : '全部单词合计'}的队列，
+                想单独看某个单词本的队列，进那个单词本点「查看队列」。
+              </p>
+            )}
 
             {!hasWords && !loading && (
               <Link
@@ -525,6 +392,7 @@ export function HomePageContent() {
         isOpen={showTypeSelector}
         onClose={() => setShowTypeSelector(false)}
         onGenerate={handleSelectQuestionType}
+        studySource={{ bookIds: scopeWordbookIds }}
         maxWords={allWords?.length ?? 0}
         relatedWordsCount={relatedWordsCount}
       />

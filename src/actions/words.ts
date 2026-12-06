@@ -6,6 +6,14 @@ import { Word, RelatedWordType } from '@/types/word';
 import { Meaning } from '@/types/dict';
 import { normalizeMeanings } from '@/lib/meanings';
 import { getWordInfo, type WordInfo } from '@/lib/word.service';
+import {
+  attachWordsToQueues,
+  detachWordsFromQueues,
+  type RemovedStudyEntry,
+} from '@/lib/spaced-repetition/study-queue-store';
+
+/** 删词时一并记下的队列位置，撤回时原样插回 */
+type QueueRemovalSnapshot = { scope: string; removed: RemovedStudyEntry[] }[];
 
 export async function getWordInfoById(wordId: number): Promise<WordInfo | null> {
   const user = await getAuthUser();
@@ -175,6 +183,32 @@ async function renameOrMergeWord(params: {
       .filter((rw) => rw.relatedText && rw.relatedText.toLowerCase() !== toText.toLowerCase())
       .map((rw) => ({ text: rw.relatedText, type: rw.type }))
   );
+
+  // 合并：原单词要删掉，所在队列里把它换成目标单词，避免队列里留下已删除的 id
+  await prisma.$transaction(async (tx) => {
+    const queues = await tx.studyQueue.findMany({ where: { userId } });
+    for (const queue of queues) {
+      const entries = Array.isArray(queue.entries) ? (queue.entries as any[]) : [];
+      let changed = false;
+      const next = entries.map((entry: any) => {
+        if (entry?.wordId !== original.id) return entry;
+        changed = true;
+        return { ...entry, wordId: target.id };
+      });
+      if (!changed) continue;
+      // 目标词已在同一条队列里时只保留一条，避免同一题重复出现
+      const seen = new Set<number>();
+      const deduped = next.filter((entry: any) => {
+        if (seen.has(entry.wordId)) return false;
+        seen.add(entry.wordId);
+        return true;
+      });
+      await tx.studyQueue.update({
+        where: { userId_scope: { userId, scope: queue.scope } },
+        data: { entries: deduped as any },
+      });
+    }
+  });
 
   // 删除原单词（级联清理原单词的标签、单词本关联与复习状态）
   await prisma.word.delete({ where: { id: original.id } });
@@ -505,6 +539,10 @@ export async function removeWordFromWordbooks(
       where: { id: { in: validIds }, userId: user.userId },
       data: { updatedAt: new Date() },
     });
+    // 被移出这些单词本 → 对应单词本的队列里也摘掉
+    await prisma.$transaction(async (tx) => {
+      await detachWordsFromQueues(tx, user.userId, [wordId], validIds);
+    });
   }
 
   // 已不属于任何单词本时，删除该单词本身，避免留下孤立数据
@@ -530,6 +568,8 @@ export interface WordRemovalSnapshot {
   relatedWords?: unknown;
   relatedWordRows?: { wordText: string; relatedText: string; type: string }[];
   tagIds?: number[];
+  /** 删除时从各队列摘掉的条目（含原位置），撤回时原样插回 */
+  queueRemoval?: { scope: string; removed: RemovedStudyEntry[] }[];
   reviewState?: {
     repetitions: number;
     ef: number;
@@ -629,11 +669,22 @@ export async function removeWordFromWordbookForCard(
     data: { updatedAt: new Date() },
   });
 
+  // 从这些单词本的队列里摘掉，并把位置记进快照（撤回时插回）
+  const queueRemoval: QueueRemovalSnapshot = await prisma.$transaction(async (tx) => {
+    return detachWordsFromQueues(tx, user.userId, [wordId], targetIds);
+  });
+
   if (remainingAfter === 0) {
+    // 单词本身也要删：它可能还躺在别的队列（例如「全部单词」）里，一起记进快照
+    const rest = await prisma.$transaction(async (tx) => {
+      return detachWordsFromQueues(tx, user.userId, [wordId], null);
+    });
+    snapshot.queueRemoval = [...queueRemoval, ...rest];
     await deleteWords([wordId]);
     return { removed: result.count, wordDeleted: true, snapshot };
   }
 
+  snapshot.queueRemoval = queueRemoval;
   return { removed: result.count, wordDeleted: false, snapshot };
 }
 
@@ -733,6 +784,13 @@ export async function undoRemoveWordFromWordbook(
     });
   }
 
+  // 把词插回删除前的队列位置
+  if (snapshot.queueRemoval?.length) {
+    await prisma.$transaction(async (tx) => {
+      await attachWordsToQueues(tx, user.userId, snapshot.queueRemoval!);
+    });
+  }
+
   return { wordId };
 }
 
@@ -755,6 +813,11 @@ export async function deleteWords(ids: number[]) {
       where: { userId: user.userId, wordText: word.text },
     });
   }
+
+  // 从所有单词本删除 → 所有队列里一并摘掉
+  await prisma.$transaction(async (tx) => {
+    await detachWordsFromQueues(tx, user.userId, ids, null);
+  });
 
   return { success: true };
 }

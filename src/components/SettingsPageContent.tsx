@@ -1,12 +1,13 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Settings, Tag as TagIcon, Shield, Sparkles, Layers, SunMoon } from 'lucide-react';
+import { Settings, Tag as TagIcon, Shield, Sparkles, Layers, SunMoon, BookOpenCheck } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { UnauthenticatedPage } from '@/components/UnauthenticatedPage';
 import { Navbar } from '@/components/Navbar';
 import { TagEditModal } from '@/components/TagEditModal';
 import { AiSettingsModal } from '@/components/AiSettingsModal';
+import { StudyQueueSettingsDialog } from '@/components/StudyQueueSettingsDialog';
 import { ReviewScopeModal } from '@/components/ReviewScopeModal';
 import { AdminWordbooksPage } from '@/components/AdminWordbooksPage';
 import { ThemeSettingsDialog } from '@/components/theme/theme-settings-dialog';
@@ -26,6 +27,7 @@ export function SettingsPageContent() {
   const [showTagEditModal, setShowTagEditModal] = useState(false);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [showReviewScope, setShowReviewScope] = useState(false);
+  const [showStudyQueueSettings, setShowStudyQueueSettings] = useState(false);
   const [showSystemWordbooks, setShowSystemWordbooks] = useState(false);
   const [showThemeSettings, setShowThemeSettings] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -94,6 +96,13 @@ export function SettingsPageContent() {
       title: '一键复习范围设置',
       description: '选择首页「一键复习」使用的单词范围（全部或指定单词本）',
       onClick: () => setShowReviewScope(true),
+    },
+    {
+      id: 'study-queue',
+      icon: BookOpenCheck,
+      title: '背单词设置',
+      description: '调整每批词的范围和每个词要答对几次',
+      onClick: () => setShowStudyQueueSettings(true),
     },
     {
       id: 'tags',
@@ -188,6 +197,8 @@ export function SettingsPageContent() {
         isOpen={showReviewScope}
         onClose={() => setShowReviewScope(false)}
       />
+
+      <StudyQueueSettingsDialog open={showStudyQueueSettings} onOpenChange={setShowStudyQueueSettings} />
 
       {/* 标签管理弹窗 */}
       <TagEditModal

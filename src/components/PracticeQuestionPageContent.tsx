@@ -309,8 +309,9 @@ export function PracticeQuestionPageContent({ params }: { params: Promise<{ ques
             {/* 巩固练习按钮 - 已作答的题目，以及单词卡片（无需批改，进入即可巩固） */}
             {(question.status === 'ANSWERED' || question.questionType === 'word-card') && question.wordIds.length > 0 && (
               <ConsolidatePracticeButton
+                sourceQuestionId={question.id}
                 wordIds={question.wordIds}
-                relatedWordEntries={question.relatedWordEntries as any[] || []}
+                relatedWordsCount={question.relatedWordEntries?.length ?? 0}
               />
             )}
           </div>

@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import type { QuestionType } from '@/types/word';
-import type { FillBlankOptions, TranslateOptions, MeaningSelectOptions, DefinitionFillBlankOptions, WordSelectTranslateOptions, WordCardOptions } from '@/types/problem';
+import type { StudyPracticeSource, StudyPracticeRequest } from '@/types/study-practice';
+import { StudyQueueStatus } from '@/components/StudyQueueStatus';
 
 const STORAGE_KEY_INCLUDE_RELATED = 'ai-question-include-related';
 const STORAGE_KEY_ALLOW_FORM_CHANGE = 'ai-question-allow-form-change';
@@ -15,20 +16,7 @@ const STORAGE_KEY_USE_SPACED_REPETITION = 'ai-question-use-spaced-repetition';
 const STORAGE_KEY_WORD_CARD_AI_SENTENCES = 'ai-question-word-card-ai-sentences';
 const STORAGE_KEY_WORD_CARD_COLLAPSED_SENTENCES = 'ai-question-word-card-collapsed-sentences';
 
-export type QuestionGenerationOptions = {
-  type: QuestionType;
-  fillBlank?: FillBlankOptions;
-  translate?: TranslateOptions;
-  meaningSelect?: MeaningSelectOptions;
-  meaningSelectEn?: MeaningSelectOptions;
-  definitionFillBlank?: DefinitionFillBlankOptions;
-  wordSelectTranslate?: WordSelectTranslateOptions;
-  wordCard?: WordCardOptions;
-  deepThinking?: boolean;
-  includeRelatedWords?: boolean;
-  allowFormChange?: boolean;
-  useSpacedRepetition?: boolean;
-};
+export type QuestionGenerationOptions = StudyPracticeRequest;
 
 interface AIQuestionTypeSelectorProps {
   isOpen: boolean;
@@ -38,6 +26,7 @@ interface AIQuestionTypeSelectorProps {
   relatedWordsCount?: number;
   /** 未手动选词时的提示（例如"未选择单词，将复习筛选后的全部 N 个单词"） */
   selectionHint?: string | null;
+  studySource?: StudyPracticeSource;
 }
 
 const questionTypes = [
@@ -85,7 +74,7 @@ const questionTypes = [
   },
 ];
 
-export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, relatedWordsCount, selectionHint }: AIQuestionTypeSelectorProps) => {
+export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, relatedWordsCount, selectionHint, studySource }: AIQuestionTypeSelectorProps) => {
   const [selectedType, setSelectedType] = useState<QuestionType | null>(null);
   const [questionN, setQuestionN] = useState<number | ''>(5);
   const [questionM, setQuestionM] = useState<number | ''>(0);
@@ -109,7 +98,7 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
     return stored !== null ? stored === 'true' : true;
   });
   const [useSpacedRepetition, setUseSpacedRepetition] = useState<boolean>(() => {
-    // 默认开启"遗忘曲线"
+    // 默认开启「智能挑选单词」
     if (typeof window === 'undefined') return true;
     const stored = localStorage.getItem(STORAGE_KEY_USE_SPACED_REPETITION);
     return stored !== null ? stored === 'true' : true;
@@ -151,7 +140,7 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
 
   // 当可用单词池变化时，自动将各题型的题目数量调整到合法范围
   useEffect(() => {
-    const pool = (includeRelatedWords ? (maxWords ?? 11) + (relatedWordsCount ?? 0) : (maxWords ?? 11));
+    const pool = maxWords ?? 11;
     if (pool < 1) return;
     const n1 = typeof questionN === 'number' ? questionN : 1;
     const m1 = typeof questionM === 'number' ? questionM : 0;
@@ -174,11 +163,11 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
       setWordCardN(Math.max(1, selectedPool));
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [maxWords, relatedWordsCount, includeRelatedWords]);
+  }, [maxWords]);
 
   const effectiveMaxWords = maxWords ?? 11;
   const effectiveRelatedCount = relatedWordsCount ?? 0;
-  const effectiveTotalPool = includeRelatedWords ? effectiveMaxWords + effectiveRelatedCount : effectiveMaxWords;
+  const effectiveTotalPool = effectiveMaxWords;
   const totalWords = (typeof questionN === 'number' ? questionN : 0) + (typeof questionM === 'number' ? questionM : 0);
   const definitionTotalWords = (typeof definitionFillBlankN === 'number' ? definitionFillBlankN : 0) + (typeof definitionFillBlankM === 'number' ? definitionFillBlankM : 0);
   const wordSelectTranslateTotalWords = (typeof wordSelectTranslateN === 'number' ? wordSelectTranslateN : 0) + (typeof wordSelectTranslateM === 'number' ? wordSelectTranslateM : 0);
@@ -326,29 +315,29 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
                 {selectionHint}
               </p>
             )}
-            <label className="flex items-center gap-3 cursor-pointer select-none">
+            {isOpen && studySource && <StudyQueueStatus source={studySource} active={useSpacedRepetition} />}
+            <label className="flex items-start gap-3 cursor-pointer select-none">
               <Checkbox
                 id="use-spaced-repetition"
                 checked={useSpacedRepetition}
                 onCheckedChange={(checked) => setUseSpacedRepetition(!!checked)}
+                className="mt-0.5"
               />
-              <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-                开启遗忘曲线
-              </span>
-              <span className="px-2 py-0.5 text-xs font-bold text-white bg-gradient-to-r from-purple-500 to-violet-600 dark:from-purple-500 dark:to-violet-600 rounded-full shadow-sm animate-pulse">
-                NEW
+              <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer shrink-0 whitespace-nowrap">
+                智能挑选单词
               </span>
               <span className="text-xs text-muted-foreground">
-                — 按遗忘曲线和错误次数加权抽词，关闭则等概率随机抽取
+                — 先挑该复习的，再补没背过的；关掉就从当前范围随机凑
               </span>
             </label>
-            <label className="flex items-center gap-3 cursor-pointer select-none mt-3">
+            <label className="flex items-start gap-3 cursor-pointer select-none mt-3">
               <Checkbox
                 id="include-related-words"
                 checked={includeRelatedWords}
                 onCheckedChange={(checked) => setIncludeRelatedWords(!!checked)}
+                className="mt-0.5"
               />
-              <label htmlFor="include-related-words" className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+              <label htmlFor="include-related-words" className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer shrink-0 whitespace-nowrap">
                 包含这些词的关联词
               </label>
               <span className="text-xs text-muted-foreground">
@@ -356,13 +345,14 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
                 {effectiveRelatedCount > 0 && `（当前有 ${effectiveRelatedCount} 个关联词可用）`}
               </span>
             </label>
-            <label className="flex items-center gap-3 cursor-pointer select-none mt-3">
+            <label className="flex items-start gap-3 cursor-pointer select-none mt-3">
               <Checkbox
                 id="allow-form-change"
                 checked={allowFormChange}
                 onCheckedChange={(checked) => setAllowFormChange(!!checked)}
+                className="mt-0.5"
               />
-              <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+              <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer shrink-0 whitespace-nowrap">
                 允许改变形式
               </span>
             </label>
@@ -452,9 +442,7 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
               </div>
               <p className="text-xs text-muted-foreground mt-2">
                 共需 n + m = {totalWords} 个单词（n 道题，m 个干扰词）
-                {includeRelatedWords && effectiveRelatedCount > 0
-                  ? `，可用单词池：${effectiveMaxWords} + ${effectiveRelatedCount} 关联词 = ${effectiveTotalPool}`
-                  : `，当前选中 ${effectiveMaxWords} 个单词`}
+                {`，当前范围 ${effectiveMaxWords} 词`}
               </p>
               {validationError && (
                 <p className="text-xs text-red-500 dark:text-red-400 mt-1">{validationError}</p>
@@ -719,8 +707,7 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
                 )}
               </div>
               <p className="text-xs text-muted-foreground mt-2">
-                将从当前选中的 {effectiveMaxWords} 个单词中随机抽取 {typeof wordCardN === 'number' ? wordCardN : 0} 个生成卡片
-                {useSpacedRepetition ? '（按遗忘曲线加权抽取）' : '（等概率随机抽取）'}
+                最多生成 {typeof wordCardN === 'number' ? wordCardN : 0} 张核心词卡片；可练词不足时少出
                 {includeRelatedWords && effectiveRelatedCount > 0 && '，并可能随机加入关联词'}
               </p>
               <label className="flex items-start gap-3 cursor-pointer select-none mt-3">
