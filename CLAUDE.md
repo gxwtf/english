@@ -52,7 +52,7 @@ GX_IDENT='<测试账号>' GX_PASSWORD='<密码>' node scripts/e2e/batchadd.mjs g
 ```
 
 - 浏览器默认 `/usr/bin/microsoft-edge`（`/usr/bin/chromium-browser` 只是 snap 壳，用不了），可用 `BROWSER_PATH` 覆盖。
-- **必须用测试账号**（如 `小广_2`）：脚本会真实写入单词本和单词，且不自动清理。
+- **必须用测试账号**（`scripts/e2e/creds.json`，全站统一为 SSO 普通用户 `爸儿爷孙天团`，见 `~/gxwtf_dev/password/README.md`）：脚本会真实写入单词本和单词，且不自动清理，跑完请清理该账号下的测试数据。
 - **改动「添加单词 / 单词本关联」相关逻辑后必须跑一次** `batchadd.mjs`。
 
 详细说明见开发文档 `gxenglish/testing.md`（《回归测试》）。
@@ -132,7 +132,7 @@ it points out of the filesystem root
 ```
 
 `paddleocr-service/venv` 由 `setup.sh` 用 `python3 -m venv` 创建、被 `.gitignore` 忽略，其中的 `bin/python -> python3 -> /usr/bin/python3`
-必然指向项目外，所以这个 panic 在本机环境下无法通过调整 venv 规避（改相对链接、提前设置 `PADDLEOCR_DIR` 均实测无效，Turbopack 仍会报同一错误）。
+必然指向项目外，所以这个 panic 在本机环境下无法通过调整 venv 规避（改相对链接、提前设置 `OCR_SERVICE_DIR` 均实测无效，Turbopack 仍会报同一错误）。
 
 **失败的典型后果**：构建在写入 `BUILD_ID` 之前就中止，`.next/` 里没有生产产物，`pnpm start` 报
 `Could not find a production build in the '.next' directory`，systemd 服务随即反复重启直至 failed。

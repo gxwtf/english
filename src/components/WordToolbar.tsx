@@ -15,7 +15,9 @@ import {
   Loader2,
   ChevronDown,
   Copy,
-  FolderInput
+  FolderInput,
+  ListChecks,
+  X
 } from 'lucide-react';
 import { WordTag, TagConfig } from '@/types/word';
 import { COLOR_PRESETS } from '@/constants/word-tags';
@@ -39,6 +41,10 @@ interface WordToolbarProps {
   searchTerm: string;
   allTagConfigs: Record<WordTag, TagConfig>;
   rangeSelectMode: boolean;
+  /** 是否处于「选择」模式：默认关闭，卡片不显示勾选框 */
+  selectMode: boolean;
+  onEnterSelectMode: () => void;
+  onExitSelectMode: () => void;
   onToggleSelectAll: () => void;
   onRangeSelectToggle: () => void;
   onSort: (sort: 'default' | 'alphabet') => void;
@@ -64,6 +70,9 @@ export const WordToolbar = ({
   searchTerm,
   allTagConfigs,
   rangeSelectMode,
+  selectMode,
+  onEnterSelectMode,
+  onExitSelectMode,
   onToggleSelectAll,
   onRangeSelectToggle,
   onSort,
@@ -152,39 +161,62 @@ export const WordToolbar = ({
   };
 
   return (
-    <div className="bg-white dark:bg-gray-900 p-3 sm:p-4 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-10">
+    <div className="bg-background p-3 sm:p-4 border-b border-gray-200 dark:border-border sticky top-0 z-10">
       {/* 桌面端：左右布局 */}
       <div className="hidden md:flex items-center justify-between gap-3">
         {/* 左侧：选择和排序 */}
         <div className="flex items-center gap-2">
-          {/* 全选按钮 + ▼ 下拉菜单 */}
-          <div className="flex items-center">
+          {/* 选择模式：默认只显示「选择」按钮，进入选择模式后才出现勾选框与全选 */}
+          {!selectMode ? (
             <Button
               variant="outline"
               size="sm"
-              onClick={onToggleSelectAll}
-              className="h-9 text-sm rounded-r-none border-r-0"
+              onClick={onEnterSelectMode}
+              title="进入选择模式，勾选单词后可批量操作"
+              className="h-9 text-sm"
             >
-              <CheckSquare className="h-4 w-4 mr-2" />
-              {isAllSelected ? <span>取消全选</span> : <span>全选</span>}
+              <ListChecks className="h-4 w-4 mr-2" />
+              <span>选择</span>
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant={rangeSelectMode ? 'default' : 'outline'}
-                  size="sm"
-                  className="h-9 text-sm px-2 rounded-l-none"
-                >
-                  <ChevronDown className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-40">
-                <DropdownMenuItem onClick={onRangeSelectToggle}>
-                  {rangeSelectMode ? <span>退出区间选择</span> : <span>区间选择</span>}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          ) : (
+            <div className="flex items-center">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onToggleSelectAll}
+                className="h-9 text-sm rounded-r-none border-r-0"
+              >
+                <CheckSquare className="h-4 w-4 mr-2" />
+                {isAllSelected ? <span>取消全选</span> : <span>全选</span>}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant={rangeSelectMode ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-9 text-sm px-2 rounded-l-none"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-40">
+                  <DropdownMenuItem onClick={onRangeSelectToggle}>
+                    {rangeSelectMode ? <span>退出区间选择</span> : <span>区间选择</span>}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onExitSelectMode}
+                title="退出选择模式（已选单词将被清空）"
+                className="h-9 text-sm ml-2"
+              >
+                <X className="h-4 w-4 mr-1" />
+                <span>退出</span>
+              </Button>
+            </div>
+          )}
 
           <div className="flex gap-1">
             <Button
@@ -228,7 +260,7 @@ export const WordToolbar = ({
             </Button>
 
             {showFilterDropdown && (
-              <div className="absolute top-full left-0 mt-2 w-64 sm:w-80 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-20 max-h-80 overflow-y-auto" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+              <div className="absolute top-full left-0 mt-2 w-64 sm:w-80 bg-card rounded-lg shadow-lg border border-gray-200 dark:border-border z-20 max-h-80 overflow-y-auto" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                 <div className="p-3 sm:p-4" data-filter-dropdown-inner onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                                    <p className="text-sm font-medium text-gray-900 dark:text-white mb-3">
                     选择标签筛选
@@ -242,7 +274,7 @@ export const WordToolbar = ({
                       return (
                         <div
                           key={tag}
-                          className="flex items-center space-x-3 cursor-pointer p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700"
+                          className="flex items-center space-x-3 cursor-pointer p-2 rounded hover:bg-muted"
                           onClick={(e) => {
                             e.stopPropagation();
                           }}
@@ -269,7 +301,7 @@ export const WordToolbar = ({
                             onChange={(e) => {
                               handleTagToggle(tag, e);
                             }}
-                            className="rounded border-gray-300 dark:border-gray-600"
+                            className="rounded border-gray-300 dark:border-border"
                           />
                           <label
                             htmlFor={inputId}
@@ -284,7 +316,7 @@ export const WordToolbar = ({
                               e.stopPropagation();
                             }}
                           >
-                            <span className={`${COLOR_PRESETS.find(c => c.id === tagConfig.colorId)?.className || 'bg-gray-200'} text-sm px-2 py-1 rounded-full`}>
+                            <span className={`${COLOR_PRESETS.find(c => c.id === tagConfig.colorId)?.className || 'bg-muted'} text-sm px-2 py-1 rounded-full`}>
                               {tagConfig.name}
                             </span>
                           </label>
@@ -294,7 +326,7 @@ export const WordToolbar = ({
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-600 dark:text-gray-400">
+                    <span className="text-sm text-muted-foreground">
                       筛选逻辑:
                     </span>
                     <Button
@@ -323,7 +355,7 @@ export const WordToolbar = ({
         <div className="flex items-center gap-2">
           <div className="relative">
             <label htmlFor="word-search" className="sr-only">搜索单词</label>
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground/70" />
             <Input
               id="word-search"
               placeholder="搜索单词..."
@@ -339,7 +371,7 @@ export const WordToolbar = ({
             onClick={onAIGenerate}
             disabled={allWordIds.length === 0}
             title={canBatchOperate ? 'AI 复习选中的单词' : '未选择单词，将复习当前筛选后的全部单词'}
-            className="h-9 text-sm whitespace-nowrap bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-700 text-white border-0 shadow-lg hover:shadow-xl transition-all duration-200"
+            className="h-9 text-sm whitespace-nowrap bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-700 dark:from-purple-500 dark:to-violet-600 dark:hover:from-violet-500 dark:hover:to-violet-600 text-white border-0 shadow-lg hover:shadow-xl transition-all duration-200"
           >
             <Sparkles className="h-4 w-4 mr-2" />
             <span className="hidden lg:inline">{canBatchOperate ? 'AI 复习' : 'AI 复习全部'}</span>
@@ -360,14 +392,14 @@ export const WordToolbar = ({
               <Layers className="h-4 w-4 mr-2" />
               <span className="hidden lg:inline">批量操作</span>
               {canBatchOperate && (
-                <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-xs bg-white/20 text-white backdrop-blur-sm">
+                <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-xs bg-brand-white/20 text-white backdrop-blur-sm">
                   {selectedWordIds.length}
                 </Badge>
               )}
             </Button>
 
             {showBatchDropdown && (
-              <div className="absolute top-full right-0 mt-2 w-64 sm:w-80 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-20" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+              <div className="absolute top-full right-0 mt-2 w-64 sm:w-80 bg-card rounded-lg shadow-lg border border-gray-200 dark:border-border z-20" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                 <div className="p-3 sm:p-4" data-batch-dropdown-inner onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
                   {/* 导出选中选项 */}
                   <button
@@ -377,14 +409,14 @@ export const WordToolbar = ({
                       onExportSelected();
                     }}
                     disabled={isExportingSelected}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     {isExportingSelected ? (
-                      <Loader2 className="h-4 w-4 text-blue-600 animate-spin" />
+                      <Loader2 className="h-4 w-4 text-blue-600 dark:text-blue-400 animate-spin" />
                     ) : (
-                      <FileDown className="h-4 w-4 text-blue-600" />
+                      <FileDown className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                     )}
                     <span className="text-sm">{isExportingSelected ? '导出中...' : '导出 PDF'}</span>
                   </button>
@@ -396,11 +428,11 @@ export const WordToolbar = ({
                       e.stopPropagation();
                       handleOpenBatchTagModal();
                     }}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
-                    <Tag className="h-4 w-4 text-blue-600" />
+                    <Tag className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                     <span className="text-sm">设置标签</span>
                   </button>
 
@@ -412,11 +444,11 @@ export const WordToolbar = ({
                         setShowBatchDropdown(false);
                         onCopyToWordbook();
                       }}
-                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                       onMouseDown={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <Copy className="h-4 w-4 text-blue-600" />
+                      <Copy className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                       <span className="text-sm">复制到其它单词本</span>
                     </button>
                   )}
@@ -429,11 +461,11 @@ export const WordToolbar = ({
                         setShowBatchDropdown(false);
                         onMoveToWordbook();
                       }}
-                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                       onMouseDown={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <FolderInput className="h-4 w-4 text-blue-600" />
+                      <FolderInput className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                       <span className="text-sm">移动到其它单词本</span>
                     </button>
                   )}
@@ -445,11 +477,11 @@ export const WordToolbar = ({
                       setShowBatchDropdown(false);
                       onDeleteSelected();
                     }}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
-                    <Trash2 className="h-4 w-4 text-red-600" />
+                    <Trash2 className="h-4 w-4 text-red-600 dark:text-red-400" />
                     <span className="text-sm">删除选中</span>
                   </button>
                     </>
@@ -464,33 +496,58 @@ export const WordToolbar = ({
       {/* 移动端：简化布局 */}
       <div className="md:hidden">
         <div className="flex flex-wrap items-center gap-2 mb-2">
-          {/* 全选按钮 + ▼ 下拉菜单 — 移动端 */}
-          <div className="flex items-center">
+          {/* 选择模式 — 移动端：默认只显示「选择」按钮 */}
+          {!selectMode ? (
             <Button
               variant="outline"
               size="sm"
-              onClick={onToggleSelectAll}
-              className="h-9 text-xs rounded-r-none border-r-0"
+              onClick={onEnterSelectMode}
+              className="h-9 text-xs px-2"
+              aria-label="选择"
+              title="进入选择模式"
             >
-              <CheckSquare className="h-4 w-4" />
+              <ListChecks className="h-4 w-4" />
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant={rangeSelectMode ? 'default' : 'outline'}
-                  size="sm"
-                  className="h-9 text-xs px-1.5 rounded-l-none"
-                >
-                  <ChevronDown className="h-3 w-3" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-40">
-                <DropdownMenuItem onClick={onRangeSelectToggle}>
-                  {rangeSelectMode ? <span>退出区间选择</span> : <span>区间选择</span>}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          ) : (
+            <div className="flex items-center">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onToggleSelectAll}
+                className="h-9 text-xs rounded-r-none border-r-0"
+                aria-label={isAllSelected ? '取消全选' : '全选'}
+              >
+                <CheckSquare className="h-4 w-4" />
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant={rangeSelectMode ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-9 text-xs px-1.5 rounded-l-none"
+                    aria-label="区间选择"
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-40">
+                  <DropdownMenuItem onClick={onRangeSelectToggle}>
+                    {rangeSelectMode ? <span>退出区间选择</span> : <span>区间选择</span>}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onExitSelectMode}
+                className="h-9 text-xs px-1.5 ml-1"
+                aria-label="退出选择"
+                title="退出选择模式（已选单词将被清空）"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
 
           <div className="flex gap-1">
             <Button
@@ -534,7 +591,7 @@ export const WordToolbar = ({
             </Button>
 
             {showFilterDropdown && (
-              <div className="absolute top-full left-0 mt-2 w-64 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-20 max-h-80 overflow-y-auto">
+              <div className="absolute top-full left-0 mt-2 w-64 bg-card rounded-lg shadow-lg border border-gray-200 dark:border-border z-20 max-h-80 overflow-y-auto">
                 <div className="p-3" data-filter-dropdown-inner onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
                   <p className="text-sm font-medium text-gray-900 dark:text-white mb-3">
                     选择标签筛选
@@ -548,7 +605,7 @@ export const WordToolbar = ({
                       return (
                         <div
                           key={tag}
-                          className="flex items-center space-x-3 cursor-pointer p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700"
+                          className="flex items-center space-x-3 cursor-pointer p-2 rounded hover:bg-muted"
                           onClick={(e) => {
                             e.stopPropagation();
                           }}
@@ -575,7 +632,7 @@ export const WordToolbar = ({
                             onChange={(e) => {
                               handleTagToggle(tag, e);
                             }}
-                            className="rounded border-gray-300 dark:border-gray-600"
+                            className="rounded border-gray-300 dark:border-border"
                           />
                           <label
                             htmlFor={inputId}
@@ -590,7 +647,7 @@ export const WordToolbar = ({
                               e.stopPropagation();
                             }}
                           >
-                            <span className={`${COLOR_PRESETS.find(c => c.id === tagConfig.colorId)?.className || 'bg-gray-200'} text-sm px-2 py-1 rounded-full`}>
+                            <span className={`${COLOR_PRESETS.find(c => c.id === tagConfig.colorId)?.className || 'bg-muted'} text-sm px-2 py-1 rounded-full`}>
                               {tagConfig.name}
                             </span>
                           </label>
@@ -600,7 +657,7 @@ export const WordToolbar = ({
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-gray-600 dark:text-gray-400">
+                    <span className="text-sm text-muted-foreground">
                       筛选逻辑:
                     </span>
                     <Button
@@ -628,7 +685,7 @@ export const WordToolbar = ({
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-0">
             <label htmlFor="word-search-mobile" className="sr-only">搜索单词</label>
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground/70" />
             <Input
               id="word-search-mobile"
               placeholder="搜索单词..."
@@ -643,7 +700,7 @@ export const WordToolbar = ({
             size="sm"
             onClick={onAIGenerate}
             disabled={allWordIds.length === 0}
-            className="h-9 px-2 text-xs whitespace-nowrap bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-700 text-white border-0 shadow-lg hover:shadow-xl transition-all duration-200"
+            className="h-9 px-2 text-xs whitespace-nowrap bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-700 dark:from-purple-500 dark:to-violet-600 dark:hover:from-violet-500 dark:hover:to-violet-600 text-white border-0 shadow-lg hover:shadow-xl transition-all duration-200"
             aria-label="AI 复习"
           >
             <Sparkles className="h-4 w-4" />
@@ -664,14 +721,14 @@ export const WordToolbar = ({
             >
               <Layers className="h-4 w-4" />
               {canBatchOperate && (
-                <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-xs bg-white/20 text-white backdrop-blur-sm">
+                <Badge variant="secondary" className="ml-1 h-5 px-1.5 text-xs bg-brand-white/20 text-white backdrop-blur-sm">
                   {selectedWordIds.length}
                 </Badge>
               )}
             </Button>
 
             {showBatchDropdown && (
-              <div className="absolute top-full right-0 mt-2 w-64 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 z-20 max-h-80 overflow-y-auto">
+              <div className="absolute top-full right-0 mt-2 w-64 bg-card rounded-lg shadow-lg border border-gray-200 dark:border-border z-20 max-h-80 overflow-y-auto">
                 <div className="p-3" data-batch-dropdown-inner onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
                   {/* 导出选中选项 */}
                   <button
@@ -681,14 +738,14 @@ export const WordToolbar = ({
                       onExportSelected();
                     }}
                     disabled={isExportingSelected}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     {isExportingSelected ? (
-                      <Loader2 className="h-4 w-4 text-blue-600 animate-spin" />
+                      <Loader2 className="h-4 w-4 text-blue-600 dark:text-blue-400 animate-spin" />
                     ) : (
-                      <FileDown className="h-4 w-4 text-blue-600" />
+                      <FileDown className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                     )}
                     <span className="text-sm">{isExportingSelected ? '导出中...' : '导出 PDF'}</span>
                   </button>
@@ -700,11 +757,11 @@ export const WordToolbar = ({
                       e.stopPropagation();
                       handleOpenBatchTagModal();
                     }}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
-                    <Tag className="h-4 w-4 text-blue-600" />
+                    <Tag className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                     <span className="text-sm">设置标签</span>
                   </button>
 
@@ -716,11 +773,11 @@ export const WordToolbar = ({
                         setShowBatchDropdown(false);
                         onCopyToWordbook();
                       }}
-                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                       onMouseDown={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <Copy className="h-4 w-4 text-blue-600" />
+                      <Copy className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                       <span className="text-sm">复制到其它单词本</span>
                     </button>
                   )}
@@ -733,11 +790,11 @@ export const WordToolbar = ({
                         setShowBatchDropdown(false);
                         onMoveToWordbook();
                       }}
-                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                      className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                       onMouseDown={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <FolderInput className="h-4 w-4 text-blue-600" />
+                      <FolderInput className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                       <span className="text-sm">移动到其它单词本</span>
                     </button>
                   )}
@@ -749,11 +806,11 @@ export const WordToolbar = ({
                       setShowBatchDropdown(false);
                       onDeleteSelected();
                     }}
-                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                    className="flex items-center gap-3 w-full p-2 rounded hover:bg-muted transition-colors"
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                   >
-                    <Trash2 className="h-4 w-4 text-red-600" />
+                    <Trash2 className="h-4 w-4 text-red-600 dark:text-red-400" />
                     <span className="text-sm">删除选中</span>
                   </button>
                     </>

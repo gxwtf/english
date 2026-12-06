@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useMemo, useEffect, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, RotateCcw, Check, X, Trash2, Undo2, Loader2, Eye, BookOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { WordPronunciation } from '@/components/WordPronunciation';
 import type { WordCardItem, WordCardSentenceStatus } from '@/actions/ai-question/word-card';
 import { recordWordCardReview } from '@/actions/review';
 import {
@@ -391,20 +392,20 @@ export function WordCardAnswer({
   }, [handleNextCard, handlePrevCard]);
 
   if (!currentCard) {
-    return <div className="text-center py-12 text-gray-500">暂无卡片数据</div>;
+    return <div className="text-center py-12 text-muted-foreground">暂无卡片数据</div>;
   }
 
   return (
     <div className="space-y-6">
       {/* 卡片导航提示 */}
-      <div className="flex items-center justify-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+      <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <span>卡片 {currentIndex + 1} / {cards.length}</span>
         <span className="text-xs">← 滑动或点击按钮切换 →</span>
       </div>
 
       {/* AI 例句生成进度 */}
       {sentencesEnabled && aiStatus === 'generating' && (
-        <p className="flex items-center justify-center gap-1.5 text-xs text-gray-400 dark:text-gray-500">
+        <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
           AI 例句生成中{pendingSentenceCards > 0 ? `（剩余 ${pendingSentenceCards} 个单词）` : '…'}，生成后自动显示
         </p>
@@ -418,7 +419,7 @@ export function WordCardAnswer({
         </p>
       )}
       {sentencesEnabled && aiStatus === 'done' && aiFailedCount > 0 && (
-        <p className="text-center text-xs text-gray-400 dark:text-gray-500">
+        <p className="text-center text-xs text-muted-foreground">
           {aiFailedCount} 个单词的例句生成失败
         </p>
       )}
@@ -446,12 +447,18 @@ export function WordCardAnswer({
           <div
             className={`absolute inset-0 flex flex-col items-center justify-center rounded-2xl shadow-lg text-white p-6 transition-opacity ${
               removedCards[currentCard.id]
-                ? 'bg-gradient-to-br from-gray-400 to-gray-500 opacity-70'
-                : 'bg-gradient-to-br from-blue-500 to-indigo-600'
+                ? 'bg-gradient-to-br from-gray-400 to-gray-500 dark:from-secondary dark:to-muted opacity-70'
+                : 'bg-gradient-to-br from-blue-500 to-indigo-600 dark:from-blue-600 dark:to-indigo-700'
             }`}
             style={{ backfaceVisibility: 'hidden' }}
           >
-            <div className="text-4xl sm:text-6xl lg:text-7xl font-bold mb-4 break-all text-center px-2">{currentCard.word}</div>
+            <div className="text-4xl sm:text-6xl lg:text-7xl font-bold mb-3 break-all text-center px-2">{currentCard.word}</div>
+            <WordPronunciation
+              word={currentCard.word}
+              size="lg"
+              tone="onDark"
+              className="mb-3 lg:mb-4"
+            />
             {removedCards[currentCard.id] ? (
               <div className="text-sm lg:text-lg opacity-80">已从单词本删除（可撤回）</div>
             ) : (
@@ -467,7 +474,10 @@ export function WordCardAnswer({
           >
             <div className="flex-1 min-h-0 w-full overflow-y-auto">
               <div className="min-h-full flex flex-col items-center justify-center px-4 lg:px-8 py-4 lg:py-6">
-                <div className="text-2xl lg:text-4xl font-bold mb-3 lg:mb-5">{currentCard.word}</div>
+                <div className="flex flex-col items-center gap-2 mb-3 lg:mb-5">
+                  <div className="text-2xl lg:text-4xl font-bold">{currentCard.word}</div>
+                  <WordPronunciation word={currentCard.word} size="md" tone="onDark" />
+                </div>
                 {sentencesEnabled && sentencesCollapsed ? (
                   // 「点击查看例句」：释义视图与例句视图互斥，二者不会同时显示
                   <div className="w-full space-y-2 lg:space-y-3 text-center">
@@ -553,7 +563,7 @@ export function WordCardAnswer({
                     e.stopPropagation();
                     setShowSentences((prev) => !prev);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-white/40 bg-white/10 px-3.5 py-1.5 text-xs lg:text-sm font-medium text-white hover:bg-white/20 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-brand-white/40 bg-brand-white/10 px-3.5 py-1.5 text-xs lg:text-sm font-medium text-white hover:bg-brand-white/20 transition-colors"
                 >
                   {showSentences ? <BookOpen className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   {showSentences ? '返回释义' : '查看例句'}
@@ -568,7 +578,7 @@ export function WordCardAnswer({
       {/* 会 / 不会 标记 */}
       <div className="space-y-3">
         {currentCard.wordId == null && (
-          <p className="text-center text-xs text-gray-400 dark:text-gray-500">
+          <p className="text-center text-xs text-muted-foreground">
             关联词不在词库中，无法更新复习状态
           </p>
         )}
@@ -579,7 +589,7 @@ export function WordCardAnswer({
             variant="outline"
             className={`flex-1 max-w-[140px] gap-2 py-3 h-auto font-semibold rounded-xl border-2 ${
               marks[currentCard.id] === 'unknown'
-                ? 'border-red-500 bg-red-500 text-white hover:bg-red-600 hover:text-white'
+                ? 'border-red-500 bg-red-500 text-white hover:bg-red-600 hover:text-white dark:bg-red-600 dark:hover:bg-red-700'
                 : 'border-red-300 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/20'
             }`}
           >
@@ -592,7 +602,7 @@ export function WordCardAnswer({
             variant="outline"
             className={`flex-1 max-w-[140px] gap-2 py-3 h-auto font-semibold rounded-xl border-2 ${
               marks[currentCard.id] === 'known'
-                ? 'border-green-500 bg-green-500 text-white hover:bg-green-600 hover:text-white'
+                ? 'border-green-500 bg-green-500 text-white hover:bg-green-600 hover:text-white dark:bg-green-600 dark:hover:bg-green-700'
                 : 'border-green-300 text-green-600 hover:bg-green-50 dark:border-green-800 dark:text-green-400 dark:hover:bg-green-900/20'
             }`}
           >
@@ -601,7 +611,7 @@ export function WordCardAnswer({
           </Button>
         </div>
         {marks[currentCard.id] && cardStates[currentCard.id] && (
-          <p className="text-center text-xs text-gray-500 dark:text-gray-400">
+          <p className="text-center text-xs text-muted-foreground">
             {marks[currentCard.id] === 'known' ? '已标记「会」' : '已标记「不会」'}
             {' · '}
             下次复习约 {(() => {
@@ -632,7 +642,7 @@ export function WordCardAnswer({
                 onClick={handleRemoveFromWordbook}
                 disabled={removing}
                 variant="ghost"
-                className="gap-1.5 py-2 h-auto text-xs sm:text-sm text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+                className="gap-1.5 py-2 h-auto text-xs sm:text-sm text-muted-foreground hover:text-muted-foreground dark:hover:text-gray-300"
               >
                 {removing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                 太简单了，{sourceWordbookIds == null ? '从所有单词本删去' : '从单词本删去'}
@@ -680,7 +690,7 @@ export function WordCardAnswer({
         <div className="flex gap-3">
           <a
             href="/practice"
-            className="flex-1 text-center py-3 font-semibold rounded-xl transition-all shadow-md bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600"
+            className="flex-1 text-center py-3 font-semibold rounded-xl transition-all shadow-md bg-muted text-gray-700 dark:text-gray-200 hover:bg-muted"
           >
             返回题目列表
           </a>

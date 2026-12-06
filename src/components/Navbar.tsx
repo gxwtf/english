@@ -3,18 +3,21 @@
 import Link from 'next/link';
 import { BookOpen, FileQuestion, HelpCircle, LogOut, User, Settings, Home } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { ThemeToggle } from '@/components/theme/theme-toggle';
 
 interface NavbarProps {
   currentPage: 'home' | 'wordbook' | 'practice' | 'settings' | 'admin';
 }
 
-const NAV_LINK_CLASSES = 'flex items-center space-x-1 @min-[560px]:space-x-1.5 sm:space-x-2 px-1.5 @min-[560px]:px-2 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors shrink-0 whitespace-nowrap';
+// base 断点（手机宽度）刻意压紧：右侧新增了主题切换按钮，390px 下若仍用 px-1.5/space-x-1
+// 会把最后一个「登出」挤出可视区、必须横滑才能点到（实测溢出 28px）。@min-[560px] 以上保持原样。
+const NAV_LINK_CLASSES = 'flex items-center space-x-0.5 @min-[560px]:space-x-1.5 sm:space-x-2 px-1 @min-[560px]:px-2 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors shrink-0 whitespace-nowrap';
 
 export const Navbar = ({ currentPage }: NavbarProps) => {
   const { userInfo, logout } = useAuth();
 
   return (
-    <nav className="pt-safe px-safe bg-white dark:bg-gray-900 shadow-sm border-b border-gray-200 dark:border-gray-700">
+    <nav className="pt-safe px-safe bg-background shadow-sm border-b border-gray-200 dark:border-border">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="@container flex justify-between h-16">
           <div className="flex items-center shrink-0">
@@ -26,13 +29,13 @@ export const Navbar = ({ currentPage }: NavbarProps) => {
             </Link>
           </div>
 
-          <div className="min-w-0 flex items-center space-x-1 @min-[560px]:space-x-2 sm:space-x-4 md:space-x-6 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="min-w-0 flex items-center space-x-0.5 @min-[560px]:space-x-2 sm:space-x-4 md:space-x-6 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <Link
               href="/"
               className={`${NAV_LINK_CLASSES} ${
                 currentPage === 'home'
                   ? 'bg-red-100 text-brand-crimson dark:bg-red-900 dark:text-red-300'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800'
+                  : 'text-muted-foreground hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-muted'
               }`}
             >
               <Home className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -44,7 +47,7 @@ export const Navbar = ({ currentPage }: NavbarProps) => {
               className={`${NAV_LINK_CLASSES} ${
                 currentPage === 'wordbook'
                   ? 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800'
+                  : 'text-muted-foreground hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-muted'
               }`}
             >
               <BookOpen className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -56,7 +59,7 @@ export const Navbar = ({ currentPage }: NavbarProps) => {
               className={`${NAV_LINK_CLASSES} ${
                 currentPage === 'practice'
                   ? 'bg-violet-100 text-violet-800 dark:bg-violet-900 dark:text-violet-300'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800'
+                  : 'text-muted-foreground hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-muted'
               }`}
             >
               <FileQuestion className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -68,21 +71,24 @@ export const Navbar = ({ currentPage }: NavbarProps) => {
               target="_blank"
               rel="noopener noreferrer"
               title="使用文档"
-              className={`${NAV_LINK_CLASSES} text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800`}
+              className={`${NAV_LINK_CLASSES} text-muted-foreground hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-muted`}
             >
               <HelpCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               <span className="hidden @min-[640px]:inline">使用文档</span>
             </a>
 
+            {/* 主题切换（浅色 / 深色 / 跟随系统）：未登录也显示，移动端 icon-only */}
+            <ThemeToggle className="shrink-0" />
+
             {/* 用户信息和登出 - 由于 SSR 限制，登出后需要刷新页面 */}
             {userInfo && (
-              <div className="flex items-center space-x-2 sm:space-x-4 pl-2 sm:pl-4 border-l border-gray-200 dark:border-gray-700 shrink-0">
+              <div className="flex items-center space-x-2 sm:space-x-4 pl-2 sm:pl-4 border-l border-gray-200 dark:border-border shrink-0">
                 <Link
                   href="/settings"
                   className={`${NAV_LINK_CLASSES} ${
                     currentPage === 'settings'
-                      ? 'bg-gray-100 text-gray-900 dark:bg-gray-700 dark:text-gray-100'
-                      : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800'
+                      ? 'bg-gray-100 text-gray-900 dark:bg-muted dark:text-gray-100'
+                      : 'text-muted-foreground hover:text-gray-900 dark:text-gray-300 dark:hover:text-white hover:bg-muted'
                   }`}
                 >
                   <Settings className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -100,7 +106,7 @@ export const Navbar = ({ currentPage }: NavbarProps) => {
                       window.location.href = '/';
                     }
                   }}
-                  className="flex items-center space-x-1 px-2 sm:px-3 py-1.5 text-xs sm:text-sm text-gray-600 hover:text-red-600 dark:text-gray-400 dark:hover:text-red-400 transition-colors shrink-0 whitespace-nowrap"
+                  className="flex items-center space-x-1 px-2 sm:px-3 py-1.5 text-xs sm:text-sm text-muted-foreground hover:text-red-600 dark:text-muted-foreground dark:hover:text-red-400 transition-colors shrink-0 whitespace-nowrap"
                 >
                   <LogOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   <span className="hidden @min-[560px]:inline">登出</span>

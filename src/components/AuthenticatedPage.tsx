@@ -70,10 +70,13 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
   const [loading, setLoading] = useState(true);
   const [exportingWords, setExportingWords] = useState(false);
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
+  // 「选择」模式：默认关闭，页面不显示勾选框；点「选择」后才允许勾选与批量操作
+  const [selectMode, setSelectMode] = useState(false);
   const [pageSize, setPageSize] = useState<number>(20);
   const [currentPage, setCurrentPage] = useState(1);
   const rangeFirstEndpoint = useRef<number | null>(null);
   const rangeSelectModeRef = useRef(false);
+  const selectModeRef = useRef(false);
   const [wordReviewStates, setWordReviewStates] = useState<Map<number, { lastReviewedAt: Date | null; interval: number; errorCount: number }>>(new Map());
   const [allWordbooks, setAllWordbooks] = useState<Wordbook[]>([]);
   const [transferMode, setTransferMode] = useState<'copy' | 'move' | null>(null);
@@ -403,6 +406,8 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
 
   // 处理选择 — 使用 rangeSelectModeRef 以避免闭包陈旧
   const handleToggleSelect = useCallback((id: number) => {
+    // 不在选择模式时点击卡片不产生勾选
+    if (!selectModeRef.current) return;
     if (rangeSelectModeRef.current) {
       // 区间选择模式：记录端点
       const currentIndex = filteredAndSortedWords.findIndex(w => w.id === id);
@@ -450,10 +455,26 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
       setRangeSelectMode(false);
       rangeFirstEndpoint.current = null;
     } else {
+      selectModeRef.current = true;
+      setSelectMode(true);
       rangeSelectModeRef.current = true;
       setRangeSelectMode(true);
       rangeFirstEndpoint.current = null;
     }
+  }, []);
+
+  const handleEnterSelectMode = useCallback(() => {
+    selectModeRef.current = true;
+    setSelectMode(true);
+  }, []);
+
+  const handleExitSelectMode = useCallback(() => {
+    selectModeRef.current = false;
+    setSelectMode(false);
+    rangeSelectModeRef.current = false;
+    setRangeSelectMode(false);
+    rangeFirstEndpoint.current = null;
+    setSelectedWordIds([]);
   }, []);
 
   const handleToggleSelectAll = useCallback(() => {
@@ -653,8 +674,8 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
   // 等待登录态校验完成，避免闪现未登录页面
   if (!isClient || isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-gray-500 dark:text-gray-400">加载中...</div>
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-background">
+        <div className="text-muted-foreground">加载中...</div>
       </div>
     );
   }
@@ -667,14 +688,14 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
   // 加载中状态
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-gray-500 dark:text-gray-400">加载中...</div>
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-background">
+        <div className="text-muted-foreground">加载中...</div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-screen bg-gray-50 dark:bg-background">
       {/* 导航栏 */}
       <Navbar currentPage="wordbook" />
 
@@ -683,7 +704,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
         <div className="mb-4 sm:mb-6">
           <Link
             href="/wordbooks"
-            className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 mb-2 transition-colors"
+            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-gray-700 dark:text-muted-foreground dark:hover:text-gray-200 mb-2 transition-colors"
           >
             <ArrowLeft className="h-4 w-4" />
             我的单词本
@@ -699,7 +720,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
                     <DropdownMenuTrigger asChild>
                       <button
                         aria-label="切换单词本"
-                        className="p-1.5 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:text-gray-200 dark:hover:bg-gray-700 transition-colors"
+                        className="p-1.5 rounded-md text-muted-foreground/70 hover:text-gray-700 hover:bg-gray-100 dark:hover:text-gray-200 dark:hover:bg-muted transition-colors"
                       >
                         <ChevronDown className="h-4 w-4" />
                       </button>
@@ -716,14 +737,14 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
                         >
                           <BookOpen className="h-4 w-4" />
                           <span className="truncate flex-1">{book.name}</span>
-                          <span className="text-xs text-gray-400">{book.wordCount}</span>
+                          <span className="text-xs text-muted-foreground/70">{book.wordCount}</span>
                         </DropdownMenuItem>
                       ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
               </div>
-              <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400 mt-1 truncate">
+              <p className="text-sm sm:text-base text-muted-foreground mt-1 truncate">
                 共 {words.length} 个单词，{filteredAndSortedWords.length} 个符合条件
               </p>
             </div>
@@ -734,7 +755,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
                   setEditingWord(undefined);
                   setShowModal(true);
                 }}
-                className="bg-blue-600 hover:bg-blue-700 text-white px-3 sm:px-4 py-2 rounded-lg flex items-center gap-1 sm:gap-2 transition-colors text-sm sm:text-base shrink-0"
+                className="bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400 text-white px-3 sm:px-4 py-2 rounded-lg flex items-center gap-1 sm:gap-2 transition-colors text-sm sm:text-base shrink-0"
               >
                 <Plus className="h-4 w-4 sm:h-5 sm:w-5" />
                 <span className="hidden sm:inline">添加单词</span>
@@ -754,6 +775,9 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
           searchTerm={searchTerm}
           allTagConfigs={allTagConfigs}
           rangeSelectMode={rangeSelectMode}
+          selectMode={selectMode}
+          onEnterSelectMode={handleEnterSelectMode}
+          onExitSelectMode={handleExitSelectMode}
           onToggleSelectAll={handleToggleSelectAll}
           onRangeSelectToggle={handleRangeSelectToggle}
           onSort={setSortBy}
@@ -784,11 +808,11 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
         {/* 确认删除弹窗 */}
         {showDeleteConfirm && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-3 sm:p-4">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full p-4 sm:p-6 mx-3">
+            <div className="bg-card rounded-lg shadow-xl max-w-md w-full p-4 sm:p-6 mx-3">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 确认删除
               </h3>
-              <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400 mb-6">
+              <p className="text-sm sm:text-base text-muted-foreground mb-6">
                 确定要删除选中的 {selectedWordIds.length} 个单词吗？这些单词会
                 <span className="font-semibold text-red-600 dark:text-red-400">
                   从所有单词本中一并删除
@@ -798,13 +822,13 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
                 <button
                   onClick={() => setShowDeleteConfirm(false)}
-                  className="w-full sm:w-auto px-4 py-2 text-center text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors border border-gray-300 dark:border-gray-600 rounded-lg"
+                  className="w-full sm:w-auto px-4 py-2 text-center text-muted-foreground hover:text-gray-800 dark:hover:text-gray-200 transition-colors border border-gray-300 dark:border-border rounded-lg"
                 >
                   取消
                 </button>
                 <button
                   onClick={handleDeleteSelected}
-                  className="w-full sm:w-auto px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors"
+                  className="w-full sm:w-auto px-4 py-2 bg-red-600 hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-400 text-white rounded-lg transition-colors"
                 >
                   确认删除
                 </button>
@@ -816,7 +840,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
         {/* 单词列表 */}
         {filteredAndSortedWords.length === 0 ? (
           <div className="text-center py-12">
-            <div className="text-gray-400 dark:text-gray-600 mb-4">
+            <div className="text-muted-foreground mb-4">
               {words.length === 0 ? (
                 <p>还没有添加任何单词</p>
               ) : (
@@ -847,6 +871,7 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
                     word={word}
                     isSelected={selectedWordIds.includes(word.id)}
                     onToggleSelect={handleToggleSelect}
+                    selectable={selectMode}
                     onEdit={(word) => {
                       setEditingWord(word);
                       setShowModal(true);

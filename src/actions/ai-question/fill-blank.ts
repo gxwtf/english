@@ -198,8 +198,14 @@ async function doGenerateFillBlank(
 5. 句子要自然流畅，难度适合英语学习者
 6. **重要：每个单词的 meanings 字段包含了用户不熟悉、需要重点练习的释义，请优先围绕这些释义出题，帮助用户针对性地练习薄弱环节**
 ${allowFormChange ? `7. **重要：允许改变形式模式已开启** — 约 2/3 的题目中，你必须将单词变为不同形式出现在句子的填空处（例如：不同时态、动词/名词形式转换等）。此时 answer 字段应填写实际需要的变体形式（如 "tendency"），同时必须填写 originalWord 字段为原始单词（如 "tend"），以便前端识别这是形式变化。` : `7. 每个填空处的答案必须是 words 数组中某个单词的原文，originalWord 字段不需要填写`}
-8. **重要：不要返回 words 字段**，words 字段将由系统自动填充
-9. 只返回 JSON，不要返回任何其他文字`;
+8. **变体必须有唯一依据（最重要）**：只要答案使用了变体形式，句子就必须包含能唯一确定该形式的线索，让学习者根据句子只能填出这一个形式：
+   - 过去式：句中必须有明确的过去时间线索，例如 yesterday、last night、last week、in 2019、before the rain came、when I was a child、and then ...、the next morning 等；
+   - 现在时 / 第三人称单数：句中应有 every day、usually、often、sometimes、now、these days 等现在时间线索，或描述普遍事实、规律；
+   - 单复数 / 比较级 / 名词化等其他变化：必须有数量词、主谓一致、than、冠词等结构线索；
+   - **绝对禁止**在没有时间或语境线索的句子里擅自使用过去式或其他变体；若某个词无法自然地在句中形成唯一线索，就改用原词出题。
+   - 生成后逐题自查：把 answer 换成同一单词的其它常见词形，如果句子仍然语法正确、意思通顺，说明线索不足，必须改写句子或改用原词，直到只有一个词形成立。
+9. **重要：不要返回 words 字段**，words 字段将由系统自动填充
+10. 只返回 JSON，不要返回任何其他文字`;
 
   let relatedWordsSection = '';
   if (actualRelatedEntries && actualRelatedEntries.length > 0) {
@@ -228,7 +234,7 @@ ${customPrompt ? `\n自定义要求：${customPrompt}` : ''}
 请严格按以下步骤出题：
 1. 每个答案目标词生成一道小题，共 ${options.n} 道
 2. **不要返回 words 字段**
-3. 每道题的 answer 必须是它对应的答案目标词（或 allowFormChange 模式下填变体形式+originalWord）
+3. 每道题的 answer 必须是它对应的答案目标词（或 allowFormChange 模式下填变体形式+originalWord）；使用变体时，句子必须包含唯一确定该形式的线索
 
 请生成符合上述要求的选词填空题目 JSON。`;
 

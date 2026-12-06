@@ -297,6 +297,7 @@ export async function loadQuestionById(questionId: string) {
  */
 export interface GradeResult {
   questionId: number;
+  isCorrect?: boolean;
   score?: number;
   maxScore?: number;
   feedback?: string;
@@ -430,11 +431,13 @@ async function doGradeFillBlankAnswerBatch(
     });
     const question = questions[i];
     const userAnswer = answers[i]?.trim() || '';
-    const isCorrect = userAnswer === question.answer;
+    const exactMatch = userAnswer === question.answer;
 
     // 根据题型选择不同的 prompt
     let systemPrompt: string;
     let userPrompt: string;
+    // 选词填空：用户填写的词形可能合法但不是标准答案（如时态不同），交给 AI 复核是否可接受
+    let judgeWithAI = false;
 
     if (questionType === 'definition-fill-blank') {
       // 词义填空题型：题目是英文释义，答案是单词
@@ -457,29 +460,48 @@ async function doGradeFillBlankAnswerBatch(
       userPrompt = `英文释义：${question.sentence}
 标准答案单词：${question.answer}
 用户答案：${userAnswer}
-是否正确：${isCorrect ? '正确' : '错误'}`;
+是否正确：${exactMatch ? '正确' : '错误'}`;
     } else {
-      // 其他题型（选词填空等）：题目是完整句子
-      systemPrompt = `你是一位专业的英语老师。请根据题目句子、标准答案和用户答案，生成一句点评。
+      // 选词填空：题目是完整句子，AI 需要复核用户词形是否成立
+      judgeWithAI = true;
+      systemPrompt = `你是一位专业的英语老师。请判断用户答案是否可接受，并生成一句点评。
+
+## 判分要求（最重要）：
+- 用户答案与标准答案完全一致（忽略首尾空格）时，判为正确。
+- 用户答案与标准答案不同时，只有同时满足以下条件才判为正确：
+  1. 它是标准答案对应单词的另一种正确词形（同一词根的时态、单复数、词性等变化），而不是另一个单词；
+  2. 把它填入句子后，句子在语法和语义上都成立；
+  3. 题目句子本身没有排除这种词形（例如句中已有明确的时间线索）。
+- 如果题目句子缺少明确的时间/语境线索，用户的词形与标准答案不同但在语法上同样成立，应判为正确，并在点评中说明「本题句子存在歧义，两种形式都成立」。
+- 不同单词（即使意思相近）、拼写错误、填入后语法不成立的词形，判为错误。
 
 ## 点评要求：
 - 至少需要翻译这句话（中文）
 - 解释为什么用这个词（包括词性、语境、搭配等）
-- 如果用户答错了，还需要解释为什么用户错了（可能的原因：词义混淆、语法错误、语境理解偏差等）
+- 如果判为错误，还需要解释为什么用户错了（可能的原因：词义混淆、语法错误、语境理解偏差等）
+- 如果判为正确但词形与标准答案不同，要说明用户的词形为什么成立，以及标准答案采用的是哪种形式
+- 点评必须只依据题目句子中实际出现的词句，不得虚构句子中没有的时间状语或语境
 - 点评要简洁明了，1-2 句话即可
 
 ## 重要：
 - 在生成点评之前，请先用 <reason> 和 </reason> 标签包裹你的思考过程
-- 思考内容包括：句子分析、答案分析、用户错误分析（如果有）
+- 思考内容包括：句子分析、答案分析、用户答案分析
 - 在 </reason> 之后再输出最终的 JSON 答案
-- JSON 格式：{"feedback": "点评内容"}
+- JSON 格式：{"isCorrect": true, "feedback": "点评内容"}
 - 只返回 JSON，不要其他文字`;
 
       userPrompt = `题目句子：${question.sentence}
 标准答案：${question.answer}${question.originalWord && question.originalWord !== question.answer ? `（原词：${question.originalWord}）` : ''}
-用户答案：${userAnswer}
-是否正确：${isCorrect ? '正确' : '错误'}`;
+用户答案：${userAnswer}`;
     }
+
+    // 失败兜底：选词填空只按精确匹配判定，词义填空沿用原有逻辑（不写 isCorrect）
+    const failureResult = (feedback: string): GradeResult => ({
+      questionId: i,
+      standardAnswer: question.answer,
+      ...(judgeWithAI ? { isCorrect: exactMatch } : {}),
+      feedback,
+    });
 
     let result: Awaited<ReturnType<typeof callOpenAI>>;
     try {
@@ -490,33 +512,33 @@ async function doGradeFillBlankAnswerBatch(
     } catch (apiError) {
       console.error('AI 点评 API 调用失败:', apiError);
       gradingSuccess = false;
-      results.push({
-        questionId: i,
-        standardAnswer: question.answer,
-        feedback: 'AI 点评生成失败',
-      });
+      results.push(failureResult('AI 点评生成失败'));
       continue;
     }
 
     let content = result?.content?.trim();
     if (!content) {
       console.error('AI 返回内容为空');
-      results.push({ questionId: i, standardAnswer: question.answer, feedback: 'AI 点评生成失败' });
+      results.push(failureResult('AI 点评生成失败'));
       continue;
     }
 
-    let parsedFeedback: { feedback: string };
+    let parsedFeedback: { feedback: string; isCorrect?: boolean | string };
     try {
       parsedFeedback = extractJSONFromAIContent(content, ['feedback']);
     } catch (e) {
       console.error('JSON 解析失败，原始内容:', result.content?.substring(0, 500));
-      results.push({ questionId: i, standardAnswer: question.answer, feedback: 'AI 点评生成失败' });
+      results.push(failureResult('AI 点评生成失败'));
       continue;
     }
+
+    const acceptedByAI =
+      judgeWithAI && (parsedFeedback.isCorrect === true || parsedFeedback.isCorrect === 'true');
 
     results.push({
       questionId: i,
       standardAnswer: question.answer,
+      ...(judgeWithAI ? { isCorrect: exactMatch || acceptedByAI } : {}),
       feedback: parsedFeedback.feedback,
     });
   }

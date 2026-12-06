@@ -25,6 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
+import { WordPronunciation } from '@/components/WordPronunciation';
 
 interface WordMeaningsDisplayProps {
   questionId: string;
@@ -297,8 +298,8 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
 
   if (loading) {
     return (
-      <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-        <p className="text-sm text-gray-500 dark:text-gray-400">加载单词释义中...</p>
+      <div className="p-4 bg-gray-50 dark:bg-card rounded-lg border border-gray-200 dark:border-border">
+        <p className="text-sm text-muted-foreground">加载单词释义中...</p>
       </div>
     );
   }
@@ -336,18 +337,19 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
             <span className="text-sm font-medium text-gray-900 dark:text-white min-w-[80px]">
               {word.text}
               {word.isRelatedWord && word.sourceWords && word.sourceWords.length > 0 && (
-                <span className="text-xs text-gray-500 dark:text-gray-400 ml-1">
+                <span className="text-xs text-muted-foreground ml-1">
                   ({word.sourceWords.join('、')}的关联词)
                 </span>
               )}
               :
             </span>
+            <WordPronunciation word={word.text} size="sm" className="mt-0.5 shrink-0" />
             <div className="flex flex-wrap gap-1 flex-1">
               {word.meanings.length > 0 ? (
                 word.meanings.map((meaning, mIndex) => (
                   <span
                     key={mIndex}
-                    className="text-xs px-2 py-0.5 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded border border-gray-200 dark:border-gray-600"
+                    className="text-xs px-2 py-0.5 bg-card text-gray-700 dark:text-gray-200 rounded border border-gray-200 dark:border-border"
                   >
                     {meaning.type && (
                       <span className="font-semibold text-blue-600 dark:text-blue-400 mr-1">
@@ -358,7 +360,7 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   </span>
                 ))
               ) : (
-                <span className="text-xs text-gray-400 dark:text-gray-500">暂无释义</span>
+                <span className="text-xs text-muted-foreground">暂无释义</span>
               )}
             </div>
             {word.wordId !== undefined ? (
@@ -368,7 +370,7 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   onClick={() => openEdit(word)}
                   title="编辑释义"
                   aria-label="编辑释义"
-                  className="p-1 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-100 dark:hover:bg-blue-900/40 dark:hover:text-blue-300 transition-colors"
+                  className="p-1 rounded text-muted-foreground/70 hover:text-blue-600 hover:bg-blue-100 dark:hover:bg-blue-900/40 dark:hover:text-blue-300 transition-colors"
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -377,7 +379,7 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   onClick={() => openDelete(word)}
                   title="删除单词"
                   aria-label="删除单词"
-                  className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-900/40 dark:hover:text-red-300 transition-colors"
+                  className="p-1 rounded text-muted-foreground/70 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-900/40 dark:hover:text-red-300 transition-colors"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -427,7 +429,7 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   onClick={() => removeDraftMeaning(index)}
                   title="删除该释义"
                   aria-label="删除该释义"
-                  className="p-2 rounded text-gray-400 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-900/40 dark:hover:text-red-300 transition-colors shrink-0"
+                  className="p-2 rounded text-muted-foreground/70 hover:text-red-600 hover:bg-red-100 dark:hover:bg-red-900/40 dark:hover:text-red-300 transition-colors shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -470,15 +472,15 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
           </DialogHeader>
 
           {loadingBooks ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">正在加载单词本...</p>
+            <p className="text-sm text-muted-foreground">正在加载单词本...</p>
           ) : wordWordbooks.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
+            <p className="text-sm text-muted-foreground">
               该单词不属于任何单词本，可直接删除该单词。
             </p>
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-gray-500 dark:text-gray-400">
+                <span className="text-xs text-muted-foreground">
                   已选 {selectedBookIds.length} / {wordWordbooks.length}
                 </span>
                 <div className="flex gap-3">
@@ -492,14 +494,14 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   <button
                     type="button"
                     onClick={deselectAllBooks}
-                    className="text-xs text-gray-500 dark:text-gray-400 hover:underline"
+                    className="text-xs text-muted-foreground hover:underline"
                   >
                     全不选
                   </button>
                 </div>
               </div>
 
-              <div className="max-h-64 overflow-y-auto space-y-2 rounded-md border border-gray-200 dark:border-gray-700 p-3">
+              <div className="max-h-64 overflow-y-auto space-y-2 rounded-md border border-gray-200 dark:border-border p-3">
                 {wordWordbooks.map(book => (
                   <label
                     key={book.id}
@@ -553,13 +555,13 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
           </DialogHeader>
 
           {loadingAddBooks ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">正在加载单词本...</p>
+            <p className="text-sm text-muted-foreground">正在加载单词本...</p>
           ) : addWordbooks.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">你还没有单词本，请先创建单词本。</p>
+            <p className="text-sm text-muted-foreground">你还没有单词本，请先创建单词本。</p>
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-gray-500 dark:text-gray-400">
+                <span className="text-xs text-muted-foreground">
                   已选 {selectedAddBookIds.length} / {addWordbooks.length}
                 </span>
                 <div className="flex gap-3">
@@ -573,14 +575,14 @@ export function WordMeaningsDisplay({ questionId, status, isShowingResults }: Wo
                   <button
                     type="button"
                     onClick={deselectAllAddBooks}
-                    className="text-xs text-gray-500 dark:text-gray-400 hover:underline"
+                    className="text-xs text-muted-foreground hover:underline"
                   >
                     全不选
                   </button>
                 </div>
               </div>
 
-              <div className="max-h-64 overflow-y-auto space-y-2 rounded-md border border-gray-200 dark:border-gray-700 p-3">
+              <div className="max-h-64 overflow-y-auto space-y-2 rounded-md border border-gray-200 dark:border-border p-3">
                 {addWordbooks.map(book => (
                   <label
                     key={book.id}
