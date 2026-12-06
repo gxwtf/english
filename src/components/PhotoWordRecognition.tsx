@@ -1,23 +1,17 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { X, AlertCircle, Minus, Plus, Sparkles, Image as ImageIcon, Zap, ChevronRight, Brain, Maximize2, Highlighter } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { WordModal } from '@/components/WordModal';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { TagSelector } from '@/components/TagSelector';
 import { recognizeWordsFromImage } from '@/actions/image-recognition';
-import { DictionaryEntry, Meaning } from '@/types/dict';
-import { Word, WordTag, TagConfig, RelatedWord } from '@/types/word';
+import type { RecognitionResult } from '@/actions/image-recognition';
+import { preparePhotoWordImage } from '@/lib/image-utils';
+import type { PhotoWordOccurrence } from '@/lib/ocr';
+import type { DictionaryEntry, Meaning } from '@/types/dict';
+import type { TagConfig, Word, WordTag } from '@/types/word';
 import { saveWord as saveWordAction } from '@/actions/words';
-
-interface RecognizedWord {
-  text: string;
-  meanings: Meaning[];
-  selectedMeanings: Meaning[];
-}
 
 interface PhotoWordRecognitionProps {
   isOpen: boolean;
@@ -27,9 +21,83 @@ interface PhotoWordRecognitionProps {
   onTagsUpdate?: (newTagConfigs: Record<WordTag, TagConfig>) => void;
   allWords?: Word[];
   onWordAdded?: () => void;
-  // 当前单词本 ID（在“所有单词”视图下为 undefined）。
-  // 必须透传给 saveWord，否则单词只会建到用户词库、不会关联进当前单词本。
   wordbookId?: number;
+}
+
+type Polygon = PhotoWordOccurrence['polygon'];
+
+interface ScanEntry {
+  id: string;
+  kind: 'word' | 'phrase';
+  text: string;
+  sourceText?: string;
+  meanings: Meaning[];
+  polygons: Polygon[];
+}
+
+function phraseBox(polygons: Polygon[]): Polygon {
+  const baseline = polygons.find(polygon => polygon.length > 1);
+  if (!baseline) return [];
+  const [[x0, y0], [x1, y1]] = baseline;
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const dx = length ? (x1 - x0) / length : 1;
+  const dy = length ? (y1 - y0) / length : 0;
+  const vertices = polygons.flat();
+  const along = vertices.map(([x, y]) => x * dx + y * dy);
+  const across = vertices.map(([x, y]) => y * dx - x * dy);
+  const left = Math.min(...along);
+  const right = Math.max(...along);
+  const top = Math.min(...across);
+  const bottom = Math.max(...across);
+  return [[left, top], [right, top], [right, bottom], [left, bottom]]
+    .map(([u, v]) => [u * dx - v * dy, u * dy + v * dx]);
+}
+
+function collectEntries(result: RecognitionResult): ScanEntry[] {
+  const words = result.words.filter(word => word.occurrence?.decision !== 'confirm');
+  const wordsById = new Map(words.flatMap(word =>
+    word.occurrence ? [[word.occurrence.id, word] as const] : [],
+  ));
+  const consumed = new Set<string>();
+  const phrases = new Map<string, ScanEntry>();
+
+  for (const { source, entry, wordIds } of result.matchedPhrases ?? []) {
+    const members = wordIds.flatMap(id => {
+      const word = wordsById.get(id);
+      return word?.occurrence ? [word.occurrence] : [];
+    });
+    if (members.length < 2 || members.length !== wordIds.length) continue;
+    for (const id of wordIds) consumed.add(id);
+
+    const key = entry.word.toLowerCase();
+    const sourceText = members.map(word => word.text).join(' ') || source;
+    const polygon = phraseBox(members.map(word => word.polygon));
+    const previous = phrases.get(key);
+    if (previous) {
+      if (polygon.length) previous.polygons.push(polygon);
+      continue;
+    }
+    phrases.set(key, {
+      id: `phrase:${key}`,
+      kind: 'phrase',
+      text: entry.word,
+      sourceText: sourceText.toLowerCase() === key ? undefined : sourceText,
+      meanings: entry.meaning,
+      polygons: polygon.length ? [polygon] : [],
+    });
+  }
+
+  const remaining = words.flatMap(({ text, meanings, occurrence }, index): ScanEntry[] => {
+    if (occurrence && consumed.has(occurrence.id)) return [];
+    return [{
+      id: `word:${occurrence?.id ?? index}`,
+      kind: 'word',
+      text,
+      meanings,
+      polygons: occurrence?.polygon.length ? [occurrence.polygon] : [],
+    }];
+  });
+  return [...phrases.values(), ...remaining];
 }
 
 export const PhotoWordRecognition = ({
@@ -38,582 +106,286 @@ export const PhotoWordRecognition = ({
   queryWord,
   allTagConfigs,
   onTagsUpdate,
-  allWords = [],
   onWordAdded,
   wordbookId,
 }: PhotoWordRecognitionProps) => {
   const [step, setStep] = useState<'idle' | 'preview' | 'recognizing' | 'results'>('idle');
   const [imageData, setImageData] = useState<string | null>(null);
-  const [recognizedWords, setRecognizedWords] = useState<RecognizedWord[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [editingWordIndex, setEditingWordIndex] = useState<number | null>(null);
+  const [imageSize, setImageSize] = useState<RecognitionResult['imageSize']>();
+  const [entries, setEntries] = useState<ScanEntry[]>([]);
   const [selectedTags, setSelectedTags] = useState<WordTag[]>([]);
-  const [aiThinking, setAiThinking] = useState<string>('');
-  const [showDetails, setShowDetails] = useState(false);
+  const [markMode, setMarkMode] = useState<'highlight' | 'pen'>('highlight');
+  const [preparing, setPreparing] = useState(false);
+  const [loadingDefinitions, setLoadingDefinitions] = useState(false);
+  const [saving, setSaving] = useState<string>();
+  const [error, setError] = useState<string | null>(null);
+  const recognitionRun = useRef(0);
 
-  const processFile = useCallback(async (file: File) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    setStep('idle');
+    setImageData(null);
+    setImageSize(undefined);
+    setEntries([]);
+    setSelectedTags([]);
+    setMarkMode('highlight');
+    setPreparing(false);
+    setLoadingDefinitions(false);
+    setSaving(undefined);
+    setError(null);
+    return () => { recognitionRun.current += 1; };
+  }, [isOpen]);
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+
+    const run = ++recognitionRun.current;
+    setPreparing(true);
+    setLoadingDefinitions(false);
+    setError(null);
     try {
-      const COMPRESSION_THRESHOLD = 1 * 1024 * 1024; // 1MB - 小于此值不压缩
-      const MAX_DIM = 2000; // 最大分辨率
-      const MAX_FILE_SIZE = 4 * 1024 * 1024; // 4MB 目标大小
-
-      // 小图片直接使用，不压缩
-      if (file.size <= COMPRESSION_THRESHOLD) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = (e) => resolve(e.target?.result as string);
-          reader.onerror = () => reject(new Error('文件读取失败'));
-          reader.readAsDataURL(file);
-        });
-        console.log(`📷 小图片不压缩: ${(file.size / 1024).toFixed(0)}KB`);
-        setImageData(dataUrl);
-        setError(null);
-        setStep('preview');
-        return;
-      }
-
-      // 大图片：读取并压缩
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => resolve(e.target?.result as string);
-        reader.onerror = () => reject(new Error('文件读取失败'));
-        reader.readAsDataURL(file);
-      });
-
-      // 加载图片以获取尺寸信息
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('图片加载失败'));
-        img.src = dataUrl;
-      });
-
-      let width = img.naturalWidth;
-      let height = img.naturalHeight;
-      let needsResize = width > MAX_DIM || height > MAX_DIM;
-
-      // 计算缩放比例
-      if (needsResize) {
-        const scale = Math.min(MAX_DIM / width, MAX_DIM / height);
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-
-      // 使用 Canvas 压缩图片
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-
-      if (!ctx) {
-        throw new Error('Canvas 初始化失败');
-      }
-
-      // 高质量缩放
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, width, height);
-
-      // 先尝试高质量 JPEG
-      let quality = 0.9;
-      let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-
-      // 如果仍然太大，逐步降低质量
-      while (compressedDataUrl.length > MAX_FILE_SIZE * 1.37 && quality > 0.5) { // base64 约为原始大小的 1.37 倍
-        quality -= 0.1;
-        compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-      }
-
-      // 如果还是太大，进一步缩小尺寸
-      if (compressedDataUrl.length > MAX_FILE_SIZE * 1.37) {
-        const scaleFactor = 0.7;
-        canvas.width = Math.round(width * scaleFactor);
-        canvas.height = Math.round(height * scaleFactor);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
-      }
-
-      console.log(`📷 图片压缩: ${img.naturalWidth}x${img.naturalHeight} → ${canvas.width}x${canvas.height}, 质量=${quality.toFixed(1)}, 大小=${(file.size / 1024).toFixed(0)}KB → ${(compressedDataUrl.length / 1024).toFixed(0)}KB`);
-
-      setImageData(compressedDataUrl);
-      setError(null);
+      const { dataUrl } = await preparePhotoWordImage(file);
+      if (run !== recognitionRun.current) return;
+      setImageData(dataUrl);
+      setImageSize(undefined);
+      setEntries([]);
       setStep('preview');
     } catch (err) {
       console.error('图片处理失败:', err);
-      setError('图片处理失败，请重试');
+      if (run === recognitionRun.current) setError('图片处理失败，请重试');
+    } finally {
+      if (run === recognitionRun.current) setPreparing(false);
     }
-  }, []);
-
-  const handleFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await processFile(file);
-    }
-    e.target.value = '';
-  }, [processFile]);
-
-  useEffect(() => {
-    if (isOpen) {
-      setStep('idle');
-      setImageData(null);
-      setRecognizedWords([]);
-      setError(null);
-      setEditingWordIndex(null);
-      setAiThinking('');
-      setSelectedTags([]);
-      setShowDetails(false);
-    }
-  }, [isOpen]);
+  };
 
   const handleRecognize = async () => {
-    if (!imageData) return;
+    if (!imageData || preparing) return;
 
-    setLoading(true);
+    const run = ++recognitionRun.current;
     setError(null);
-    setAiThinking('');
     setStep('recognizing');
-
+    let result: RecognitionResult;
     try {
-      const result = await recognizeWordsFromImage(imageData);
-
-      setAiThinking(result.thinking);
-
-      console.log('🎯 识别完成:', {
-        '识别单词数': result.stats.totalWords,
-        '高亮单词数': result.stats.highlightedCount,
-        '耗时': `${result.timing.total}s`,
-      });
-
-      const wordsWithMeanings = await Promise.all(
-        result.words.map(async (word) => {
-          const dictEntry = await queryWord(word.text);
-          const meanings = dictEntry?.meaning || [];
-          return {
-            text: word.text,
-            meanings,
-            selectedMeanings: meanings,
-          };
-        })
-      );
-
-      const validWords = wordsWithMeanings.filter(word => word.meanings.length > 0);
-
-      if (validWords.length === 0 && wordsWithMeanings.length > 0) {
-        setError('识别到的单词均未在词典中找到，无法添加');
-        setStep('preview');
-        return;
-      }
-
-      setRecognizedWords(validWords);
-      setStep('results');
+      result = await recognizeWordsFromImage({ base64Image: imageData, markMode });
     } catch (err) {
+      if (run !== recognitionRun.current) return;
       console.error('识别失败:', err);
       setError(err instanceof Error ? err.message : '识别失败，请重试');
       setStep('preview');
-    } finally {
-      setLoading(false);
+      return;
     }
-  };
-
-  const handleToggleMeaning = (wordIndex: number, meaningIndex: number) => {
-    setRecognizedWords(prev => {
-      const updated = [...prev];
-      const word = updated[wordIndex];
-      const meaning = word.meanings[meaningIndex];
-      const isSelected = word.selectedMeanings.some(
-        m => m.type === meaning.type && m.content === meaning.content
-      );
-
-      if (isSelected) {
-        word.selectedMeanings = word.selectedMeanings.filter(
-          m => m.type !== meaning.type || m.content !== meaning.content
-        );
-      } else {
-        word.selectedMeanings = [...word.selectedMeanings, meaning];
-      }
-
-      return updated;
-    });
-  };
-
-  const handleSelectAllMeanings = (wordIndex: number) => {
-    setRecognizedWords(prev => {
-      const updated = [...prev];
-      updated[wordIndex].selectedMeanings = [...updated[wordIndex].meanings];
-      return updated;
-    });
-  };
-
-  const handleAddWord = (index: number) => {
-    setEditingWordIndex(index);
-  };
-
-  const handleSaveWord = async (wordData: {
-    text: string;
-    meanings: Meaning[];
-    tags: WordTag[];
-    relatedWords?: RelatedWord[];
-  }) => {
-    try {
-      await saveWordAction({ ...wordData, wordbookId });
-
-      if (editingWordIndex !== null) {
-        setRecognizedWords(prev => prev.filter((_, i) => i !== editingWordIndex));
-      }
-
-      await onWordAdded?.();
-    } catch (err) {
-      console.error('保存失败:', err);
-      setError(err instanceof Error ? err.message : '保存失败');
-    } finally {
-      setEditingWordIndex(null);
+    if (run !== recognitionRun.current) return;
+    if (result.status === 'retake') {
+      setError('没有在照片中读到清晰的印刷文字，请重拍');
+      setStep('preview');
+      return;
     }
+
+    const results = collectEntries(result);
+    const texts = [...new Set(results.filter(entry => entry.kind === 'word' && !entry.meanings.length)
+      .map(entry => entry.text))];
+    setImageSize(result.imageSize);
+    setEntries(results);
+    setLoadingDefinitions(texts.length > 0);
+    setStep('results');
+    if (!texts.length) return;
+
+    const definitions = await Promise.allSettled(texts.map(async text => queryWord(text)));
+    if (run !== recognitionRun.current) return;
+    const meaningsByText = new Map(texts.map((text, index) => {
+      const definition = definitions[index];
+      return [text, definition.status === 'fulfilled' ? definition.value?.meaning ?? [] : []] as const;
+    }));
+    setEntries(previous => previous.map(entry => {
+      const meanings = entry.kind === 'word' && !entry.meanings.length && meaningsByText.get(entry.text);
+      return meanings ? { ...entry, meanings } : entry;
+    }));
+    setLoadingDefinitions(false);
   };
 
-  const handleRemoveWord = (index: number) => {
-    setRecognizedWords(prev => prev.filter((_, i) => i !== index));
-  };
+  const handleSave = async (target?: ScanEntry) => {
+    if (saving || (loadingDefinitions && target?.kind !== 'phrase')) return;
+    const targets = target ? [target] : entries;
+    if (!targets.length) return;
 
-  const handleEditWordText = (index: number, newText: string) => {
-    setRecognizedWords(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], text: newText };
-      return updated;
-    });
-  };
-
-  const handleBatchAddAll = async () => {
-    for (const word of recognizedWords) {
-      const meaningsToAdd = word.selectedMeanings.length > 0
-        ? word.selectedMeanings
-        : word.meanings;
-
+    const run = recognitionRun.current;
+    setSaving(target?.id ?? 'all');
+    setError(null);
+    const savedIds = new Set<string>();
+    for (const entry of targets) {
       try {
-        await saveWordAction({
-          text: word.text,
-          meanings: meaningsToAdd,
-          tags: selectedTags,
-          relatedWords: [],
-          wordbookId,
-        });
+        await saveWordAction({ text: entry.text, meanings: entry.meanings, tags: selectedTags, wordbookId });
+        savedIds.add(entry.id);
       } catch (err) {
-        console.error(`保存单词 ${word.text} 失败:`, err);
+        console.error(`保存 ${entry.text} 失败:`, err);
       }
     }
-    setRecognizedWords([]);
-    await onWordAdded?.();
-    onClose();
+
+    if (run === recognitionRun.current) {
+      setEntries(previous => previous.filter(entry => !savedIds.has(entry.id)));
+    }
+
+    try {
+      if (savedIds.size) await onWordAdded?.();
+    } catch (err) {
+      console.error('刷新单词本失败:', err);
+      if (run === recognitionRun.current) setError('结果已保存，暂时无法刷新单词本');
+      return;
+    } finally {
+      if (run === recognitionRun.current) setSaving(undefined);
+    }
+
+    if (run !== recognitionRun.current) return;
+    const failed = targets.length - savedIds.size;
+    if (failed) {
+      setError(`${failed} 项添加失败，请重试`);
+    } else if (!target) {
+      onClose();
+    }
   };
 
-  const handleClose = () => {
-    onClose();
-  };
-
-  const editingWord = editingWordIndex !== null ? recognizedWords[editingWordIndex] : null;
+  const isResults = step === 'results';
+  const close = () => { if (!saving) onClose(); };
 
   return (
     <>
-      <input
-        type="file"
-        id="photo-word-upload"
-        onChange={handleFileChange}
-        accept="image/*"
-        className="hidden"
-      />
-
-      <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-        <DialogContent className="max-w-2xl p-0 gap-0 overflow-hidden" showCloseButton={false}>
-          <div className="flex items-center justify-between p-5 border-b border-gray-100 dark:border-border bg-amber-50 dark:bg-muted">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-brand-crimson to-brand-orange">
-                <Highlighter className="h-5 w-5 text-brand-white" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">拍照识别高亮单词</h2>
-                <p className="text-xs text-muted-foreground">使用荧光笔高亮的单词将被自动识别</p>
-              </div>
+      <input id="photo-word-upload" type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
+      <Dialog open={isOpen} onOpenChange={open => { if (!open) close(); }}>
+        <DialogContent
+          aria-describedby={undefined}
+          className={`grid-rows-[auto_minmax(0,1fr)] max-h-[90dvh] gap-0 overflow-hidden p-0 ${isResults ? 'sm:max-w-5xl' : 'sm:max-w-2xl'}`}
+          showCloseButton={false}
+        >
+          <div className="flex items-center justify-between gap-3 border-b p-4 sm:p-5">
+            <div className="flex min-w-0 items-center gap-2">
+              <Highlighter aria-hidden="true" className="size-5 shrink-0 text-brand-crimson" />
+              <DialogTitle className="leading-snug">拍照识别高亮单词</DialogTitle>
             </div>
-            <Button variant="ghost" size="sm" onClick={handleClose} className="rounded-lg hover:bg-muted/50">
-              <X className="h-5 w-5" />
+            <Button size="icon-sm" variant="ghost" aria-label="关闭" disabled={!!saving} onClick={close}>
+              <X />
             </Button>
           </div>
 
-          <div className="overflow-auto p-5 max-h-[calc(90vh-140px)]">
+          <div className="min-h-0 space-y-4 overflow-y-auto p-4 sm:p-5">
+            {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
             {step === 'idle' && (
-                <div className="flex flex-col items-center justify-center py-16 gap-5">
-                  <div className="relative">
-                    <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-crimson to-brand-orange">
-                      <Highlighter className="h-8 w-8 text-brand-white" />
-                    </div>
-                    <Sparkles className="absolute -top-2 -right-2 h-5 w-5 text-brand-crimson" />
-                  </div>
-                  <div className="text-center space-y-2">
-                    <p className="font-semibold text-gray-800 dark:text-gray-200">选择图片开始识别</p>
-                    <p className="text-sm text-muted-foreground">上传用荧光笔高亮生词的图片，自动识别高亮单词</p>
-                  </div>
-                  <Button asChild className="rounded-xl bg-gradient-to-r from-brand-crimson to-brand-orange hover:from-brand-red hover:to-brand-orange active:scale-[0.98] px-8 py-6 text-white font-semibold transition-all cursor-pointer">
-                    <label htmlFor="photo-word-upload" className="cursor-pointer">
-                      <div className="flex items-center justify-center gap-2">
-                        <ImageIcon className="h-5 w-5" />
-                        选择图片
-                        <ChevronRight className="h-5 w-5 group-hover:translate-x-0.5 transition-transform" />
-                      </div>
-                    </label>
+              <div className="flex flex-col items-center gap-3 py-12">
+                <p className="text-sm text-muted-foreground">{preparing ? '正在处理图片…' : '选择一张带有标记的照片'}</p>
+                <Button asChild>
+                  <label htmlFor="photo-word-upload" className="cursor-pointer">
+                    <ImageIcon />
+                    选择图片
+                  </label>
+                </Button>
+              </div>
+            )}
+
+            {step === 'preview' && imageData && (
+              <div className="space-y-4">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={imageData} alt="待识别照片" className="mx-auto block max-h-[45dvh] max-w-full rounded-md" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-sm">
+                    标记方式
+                    <select id="photo-mark-mode" className="rounded-md border bg-background px-2 py-1" value={markMode}
+                      onChange={event => setMarkMode(event.target.value === 'pen' ? 'pen' : 'highlight')}>
+                      <option value="highlight">荧光笔</option>
+                      <option value="pen">红笔圈线</option>
+                    </select>
+                  </label>
+                  <Button asChild size="sm" variant="outline">
+                    <label htmlFor="photo-word-upload" className="cursor-pointer">重选图片</label>
                   </Button>
                 </div>
-              )}
-              {step === 'preview' && imageData && (
-                <div className="space-y-5">
-                  <div className="relative group rounded-xl overflow-hidden border-2 border-dashed border-amber-200 dark:border-amber-700/50 bg-amber-50/30 dark:bg-amber-900/10">
-                    <img
-                      src={imageData}
-                      alt="Selected"
-                      className="w-full max-h-52 object-contain"
-                    />
-                    <div className="absolute top-2 right-2">
-                      <Button asChild variant="outline" size="sm" className="flex items-center gap-1 rounded-lg bg-card/90 text-xs font-medium text-muted-foreground shadow-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-muted cursor-pointer">
-                        <label htmlFor="photo-word-upload" className="cursor-pointer">
-                          <ImageIcon className="h-3.5 w-3.5" />
-                          重选图片
-                        </label>
-                      </Button>
-                    </div>
-                  </div>
+                <TagSelector allTagConfigs={allTagConfigs} selectedTags={selectedTags}
+                  onTagsChange={setSelectedTags} onTagsUpdate={onTagsUpdate} />
+                <Button className="w-full" disabled={preparing} onClick={handleRecognize}>
+                  {preparing ? '正在处理图片…' : '开始识别'}
+                </Button>
+              </div>
+            )}
 
-                  <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-700 dark:text-amber-300">
-                    <Highlighter className="h-4 w-4 shrink-0" />
-                    <span>请确保图片中的生词已用荧光笔高亮标记</span>
-                  </div>
+            {step === 'recognizing' && (
+              <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm">
+                <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+                正在识别照片…
+              </div>
+            )}
 
-                  {error && (
-                    <div className="flex items-center gap-2 rounded-xl bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-600 dark:text-red-400">
-                      <AlertCircle className="h-4 w-4 shrink-0" />
-                      <span>{error}</span>
-                    </div>
-                  )}
-
-                  {/* 标签选择 */}
-                  <div className="p-3 rounded-xl bg-card/50 border border-gray-200 dark:border-border">
-                    <TagSelector
-                      allTagConfigs={allTagConfigs}
-                      selectedTags={selectedTags}
-                      onTagsChange={setSelectedTags}
-                      onTagsUpdate={onTagsUpdate}
-                    />
-                  </div>
-
-                  <Button
-                    onClick={handleRecognize}
-                    disabled={loading}
-                    className="group relative w-full rounded-xl bg-gradient-to-r from-brand-crimson to-brand-orange hover:from-brand-red hover:to-brand-orange disabled:opacity-50 active:scale-[0.98] px-6 py-3 text-white font-semibold transition-all h-auto"
-                  >
-                    <div className="flex items-center justify-center gap-2">
-                      {loading ? (
-                        <>
-                          <div className="animate-spin rounded-full h-4 w-4 border-2 border-white/30 border-t-white" />
-                          识别中...
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="h-4 w-4" />
-                          开始识别
-                          <ChevronRight className="h-4 w-4 group-hover:translate-x-0.5 transition-transform" />
-                        </>
+            {isResults && (
+              <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                {imageData && (
+                  <div className="min-w-0 lg:sticky lg:top-0 lg:self-start">
+                    <figure className="relative mx-auto w-fit max-w-full overflow-hidden rounded-md ring-1 ring-border">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={imageData} alt="整页识别原图" className="block h-auto max-h-[68dvh] w-auto max-w-full" />
+                      {imageSize && (
+                        <svg viewBox={`0 0 ${imageSize.width} ${imageSize.height}`} preserveAspectRatio="none"
+                          aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full">
+                          {entries.flatMap(entry => entry.polygons.map((polygon, index) => (
+                            <polygon key={`${entry.id}:${index}`}
+                              points={polygon.map(point => point.join(',')).join(' ')}
+                              className={entry.kind === 'phrase' ? 'fill-violet-500/20 stroke-violet-600' : 'fill-blue-500/15 stroke-blue-600'}
+                              strokeWidth="2" vectorEffect="non-scaling-stroke" />
+                          )))}
+                        </svg>
                       )}
-                    </div>
-                  </Button>
-                </div>
-              )}
-
-              {step === 'recognizing' && (
-                <div className="flex flex-col items-center justify-center py-16 gap-5">
-                  <div className="relative">
-                    <div className="animate-spin rounded-full h-14 w-14 border-4 border-amber-200 dark:border-amber-800"></div>
-                    <div className="absolute inset-0 animate-spin rounded-full h-14 w-14 border-4 border-transparent border-t-brand-crimson" style={{ animationDuration: '1.5s' }}></div>
-                    <Highlighter className="absolute inset-0 m-auto h-5 w-5 text-brand-crimson" />
+                    </figure>
                   </div>
-                  <div className="text-center space-y-1">
-                    <p className="font-semibold text-gray-800 dark:text-gray-200">正在识别高亮单词...</p>
-                    <p className="text-sm text-muted-foreground">透视矫正 → 光照增强 → OCR → 高亮检测</p>
-                  </div>
-                </div>
-              )}
+                )}
 
-              {step === 'results' && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-semibold text-gray-900 dark:text-white">
-                      识别结果 ({recognizedWords.length})
-                    </h3>
-                    {recognizedWords.length > 0 && (
-                      <Button
-                        variant="default"
-                        size="default"
-                        onClick={handleBatchAddAll}
-                        className="bg-gradient-to-r from-brand-crimson to-brand-orange hover:from-brand-red hover:to-brand-orange text-white font-semibold shadow-md hover:shadow-lg transition-all"
-                      >
-                        <Plus className="h-4 w-4 mr-1" />
-                        全部添加 ({recognizedWords.length}个)
+                <section className="min-w-0 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-semibold">识别结果 ({entries.length})</h3>
+                    {entries.length > 0 && (
+                      <Button size="sm" disabled={!!saving || loadingDefinitions} onClick={() => handleSave()}>
+                        <Plus />
+                        {saving === 'all' ? '正在添加…' : '全部添加'}
                       </Button>
                     )}
                   </div>
-
-                  {/* 标签选择 */}
-                  <div className="p-3 rounded-xl bg-card/50 border border-gray-200 dark:border-border">
-                    <TagSelector
-                      allTagConfigs={allTagConfigs}
-                      selectedTags={selectedTags}
-                      onTagsChange={setSelectedTags}
-                      onTagsUpdate={onTagsUpdate}
-                    />
-                  </div>
-
-                  {aiThinking && (
-                    <div className="rounded-xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-900/20 dark:to-yellow-900/20 p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-amber-700 dark:text-amber-300">
-                          <Brain className="h-4 w-4" />
-                          识别详情
-                        </div>
-                        <Button
-                          onClick={() => setShowDetails(!showDetails)}
-                          variant="link"
-                          size="sm"
-                          className="text-xs text-amber-600 dark:text-amber-400"
-                        >
-                          {showDetails ? '收起' : '展开'}
-                          <Maximize2 className={`h-3 w-3 ml-1 transition-transform ${showDetails ? 'rotate-180' : ''}`} />
-                        </Button>
-                      </div>
-
-                      {!showDetails ? (
-                        <p className="text-xs text-muted-foreground line-clamp-2">
-                          {aiThinking.split('\n')[0]}
-                        </p>
-                      ) : (
-                        <div className="mt-3 pt-3 border-t border-amber-200/50 dark:border-amber-700/50">
-                          <div className="bg-white/80 dark:bg-card/80 rounded-lg p-3 max-h-48 overflow-y-auto">
-                            <pre className="text-xs text-gray-700 dark:text-gray-300 whitespace-pre-wrap font-sans leading-relaxed">
-                              {aiThinking}
-                            </pre>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {recognizedWords.length === 0 ? (
-                    <div className="text-center py-8 text-muted-foreground">
-                      没有识别到高亮单词
-                    </div>
-                  ) : (
-                    <ScrollArea className="h-72">
-                      <div className="space-y-3">
-                        {recognizedWords.map((word, index) => {
-                          const isSelectedCount = word.selectedMeanings.length;
-                          return (
-                            <div
-                              key={index}
-                              className={`p-3 border rounded-lg bg-gray-50 dark:bg-muted dark:border-border ${
-                                editingWordIndex === index ? 'ring-2 ring-blue-500 dark:ring-blue-400' : ''
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 mb-2">
-                                <Input
-                                  value={word.text}
-                                  onChange={(e) => handleEditWordText(index, e.target.value)}
-                                  className="flex-1 font-semibold text-sm h-8"
-                                />
-                                <Button
-                                  size="sm"
-                                  onClick={() => handleAddWord(index)}
-                                >
-                                  <Plus className="h-4 w-4 mr-1" />
-                                  添加
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => handleRemoveWord(index)}
-                                >
-                                  <Minus className="h-4 w-4" />
-                                </Button>
-                              </div>
-
-                              {word.meanings.length > 0 && (
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-xs text-muted-foreground">选择释义：</span>
-                                    <Button
-                                      variant="link"
-                                      size="sm"
-                                      onClick={() => handleSelectAllMeanings(index)}
-                                      className="text-xs"
-                                    >
-                                      全选
-                                    </Button>
-                                  </div>
-                                  <div className="flex flex-wrap gap-1">
-                                    {word.meanings.map((meaning, mIndex) => {
-                                      const isSelected = word.selectedMeanings.some(
-                                        m => m.type === meaning.type && m.content === meaning.content
-                                      );
-                                      return (
-                                        <button
-                                          key={mIndex}
-                                          onClick={() => handleToggleMeaning(index, mIndex)}
-                                          className={`px-2 py-1 text-xs rounded border transition-colors cursor-pointer ${
-                                            isSelected
-                                              ? 'bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-900/20 dark:border-blue-700 dark:text-blue-300'
-                                              : 'bg-white border-gray-300 text-muted-foreground dark:bg-secondary dark:border-border dark:text-gray-300 hover:bg-muted'
-                                          }`}
-                                        >
-                                          {meaning.type} {meaning.content}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                  {isSelectedCount > 0 && (
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                      已选择 {isSelectedCount} 个释义
-                                    </p>
-                                  )}
-                                </div>
+                  {entries.length > 0 ? (
+                    <>
+                      <TagSelector allTagConfigs={allTagConfigs} selectedTags={selectedTags}
+                        onTagsChange={setSelectedTags} onTagsUpdate={onTagsUpdate} />
+                      {loadingDefinitions && <p role="status" className="text-sm text-muted-foreground">正在查询单词释义…</p>}
+                      <ul className="divide-y rounded-md border">
+                        {entries.map(entry => (
+                          <li key={entry.id} className="flex items-start justify-between gap-3 p-3">
+                            <div className="min-w-0 space-y-1 break-words text-sm">
+                              <p className="font-semibold">
+                                <span lang="en">{entry.text}</span>
+                                {entry.kind === 'phrase' && (
+                                  <span className="ml-2 rounded bg-violet-500/10 px-1.5 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">词组</span>
+                                )}
+                              </p>
+                              {entry.sourceText && (
+                                <p className="text-xs text-muted-foreground">原文 <span lang="en">{entry.sourceText}</span></p>
+                              )}
+                              {entry.meanings.length > 0 && (
+                                <p className="text-muted-foreground">{entry.meanings.map(meaning => meaning.content).join('、')}</p>
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </ScrollArea>
+                            <Button size="sm" variant="outline" disabled={!!saving || (loadingDefinitions && entry.kind === 'word')}
+                              aria-label={`添加${entry.kind === 'phrase' ? '词组' : '单词'} ${entry.text}`}
+                              onClick={() => handleSave(entry)}>
+                              {saving === entry.id ? '添加中' : '添加'}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">没有可添加的单词或词组。</p>
                   )}
-                </div>
-              )}
-            </div>
-          </DialogContent>
-        </Dialog>
-
-      {editingWordIndex !== null && editingWord && (
-        <WordModal
-          isOpen={true}
-          onClose={() => setEditingWordIndex(null)}
-          onSave={handleSaveWord}
-          initialWord={{
-            id: 0,
-            text: editingWord.text,
-            meanings: editingWord.selectedMeanings.length > 0 ? editingWord.selectedMeanings : editingWord.meanings,
-            tags: [],
-            relatedWords: [],
-            updatedAt: new Date().toISOString(),
-          }}
-          allWords={allWords}
-          queryWord={queryWord}
-          allTagConfigs={allTagConfigs}
-          onTagsUpdate={onTagsUpdate}
-          onWordAdded={onWordAdded}
-          wordbookId={wordbookId}
-        />
-      )}
+                </section>
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 };

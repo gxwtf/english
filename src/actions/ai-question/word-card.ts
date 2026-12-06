@@ -35,6 +35,10 @@ export interface WordCardQuestion {
   sentencesCollapsed?: boolean;
   /** 出题来源单词本；null 表示全部单词本（"所有单词"视图或全范围复习） */
   sourceWordbookIds?: number[] | null;
+  /** 自动播放单词读音：显示卡片正面时自动朗读（旧题目无此字段） */
+  autoPlayAudio?: boolean;
+  /** 自动朗读使用的口音：uk=英音，us=美音 */
+  accent?: 'uk' | 'us';
 }
 
 export interface CreateWordCardOptions {
@@ -44,6 +48,10 @@ export interface CreateWordCardOptions {
   sentencesCollapsed?: boolean;
   /** 出题来源单词本；null 表示全部单词本 */
   sourceWordbookIds?: number[] | null;
+  /** 自动播放单词读音：显示卡片正面时自动朗读 */
+  autoPlayAudio?: boolean;
+  /** 自动朗读使用的口音：uk=英音，us=美音（缺省美音） */
+  accent?: 'uk' | 'us';
 }
 
 /**
@@ -142,6 +150,10 @@ export async function createWordCardQuestion(
       : {}),
     // 「点击查看例句」只在有 AI 例句时才有意义
     ...(options?.aiSentences && options?.sentencesCollapsed ? { sentencesCollapsed: true } : {}),
+    // 自动播放单词读音：开启时记录口音，缺省美音
+    ...(options?.autoPlayAudio
+      ? { autoPlayAudio: true as const, accent: (options.accent ?? 'us') as 'uk' | 'us' }
+      : {}),
     sourceWordbookIds: options?.sourceWordbookIds ?? null,
   };
 

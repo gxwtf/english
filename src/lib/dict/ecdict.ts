@@ -11,6 +11,7 @@ export class DictCsv {
     private readonly COL_WORD = 0;
     private readonly COL_PHONETIC = 1;
     private readonly COL_TRANSLATION = 3;
+    private readonly COL_EXCHANGE = 10;
 
     constructor(csvPath: string) {
         this.loadCsv(csvPath);
@@ -90,6 +91,17 @@ export class DictCsv {
             pronunciation: row[this.COL_PHONETIC] || undefined,
             meaning: this.parseTranslationToMeanings(rawTranslation)
         };
+    }
+
+    public getVerbBase(word: string): string | undefined {
+        const key = word.trim().toLowerCase();
+        const exchange = this.dataMap.get(key)?.[this.COL_EXCHANGE]?.split('/');
+        const base = exchange?.find(form => form.startsWith('0:'))?.slice(2).toLowerCase();
+        if (!base || base === key || base.includes(' ')) return undefined;
+
+        const forms = this.dataMap.get(base)?.[this.COL_EXCHANGE]?.split('/');
+        const isVerbForm = forms?.some(form => /^[3dip]:/.test(form) && form.slice(2).toLowerCase() === key);
+        return isVerbForm ? base : undefined;
     }
 
     /**

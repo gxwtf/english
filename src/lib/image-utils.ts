@@ -33,6 +33,53 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+// Match the upload preview and the bytes sent to the photo OCR server.
+export async function preparePhotoWordImage(file: File) {
+  const maxFileSize = 8 * 1024 * 1024;
+  const maxDimension = 3400;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.readAsDataURL(file);
+  });
+  if (file.size <= maxFileSize) return { dataUrl, compression: null };
+
+  const image = await loadImage(dataUrl);
+  const sourceWidth = image.naturalWidth;
+  const sourceHeight = image.naturalHeight;
+  const scale = Math.min(1, maxDimension / sourceWidth, maxDimension / sourceHeight);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(sourceWidth * scale);
+  canvas.height = Math.round(sourceHeight * scale);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas 初始化失败');
+
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+  const maxDataUrlLength = maxFileSize * 1.37;
+  let quality = 0.9;
+  let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  while (compressedDataUrl.length > maxDataUrlLength && quality > 0.5) {
+    quality -= 0.1;
+    compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  if (compressedDataUrl.length > maxDataUrlLength) {
+    canvas.width = Math.round(canvas.width * 0.7);
+    canvas.height = Math.round(canvas.height * 0.7);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    quality = 0.8;
+    compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+
+  return {
+    dataUrl: compressedDataUrl,
+    compression: { sourceWidth, sourceHeight, width: canvas.width, height: canvas.height, quality },
+  };
+}
+
 function doCompress(img: HTMLImageElement, originalSizeKB: number, options: CompressImageOptions): CompressResult {
   const { maxWidth = 2048, maxHeight = 2048, quality = 0.8 } = options;
   const originalWidth = img.naturalWidth;

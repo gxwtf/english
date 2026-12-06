@@ -33,4 +33,8 @@ export interface WordCardOptions {
   // 点击查看例句：开启后卡片背面默认只显示释义，点「查看例句」才切换为例句视图，
   // 释义与例句不会同时出现（方便自测熟词生义）。仅在 aiSentences 为真时生效。
   sentencesCollapsed?: boolean;
+  // 自动播放单词读音：显示卡片正面时自动朗读该单词。
+  autoPlayAudio?: boolean;
+  // 自动朗读使用的口音：uk=英音，us=美音（缺省美音）。
+  accent?: 'uk' | 'us';
 }

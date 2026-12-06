@@ -276,6 +276,8 @@ export function PracticeQuestionPageContent({ params }: { params: Promise<{ ques
                 aiSentencesFailedCount={question.questionContent.aiSentencesFailedCount as number | undefined}
                 sentencesCollapsed={question.questionContent.sentencesCollapsed as boolean | undefined}
                 sourceWordbookIds={question.questionContent.sourceWordbookIds as number[] | null | undefined}
+                autoPlayAudio={question.questionContent.autoPlayAudio as boolean | undefined}
+                accent={question.questionContent.accent as ('uk' | 'us') | undefined}
                 status={question.status}
                 onSubmitted={handleSubmitted}
               />
