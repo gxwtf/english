@@ -94,6 +94,94 @@ export async function loadWords(wordbookId?: number | number[]): Promise<Word[]>
   });
 }
 
+/**
+ * 编辑单词时修改了拼写（例如修正错别字、替换成另一个单词）：
+ * - 新拼写不存在：原地把原单词改名，保留 id、单词本关联和复习记录；
+ * - 新拼写已存在：把原单词的单词本关联、复习状态迁移到已存在的单词上，
+ *   再删除原单词，避免词库里同时留下新旧两个单词。
+ * 指向原单词的关联词会同步改成新拼写。
+ */
+async function renameOrMergeWord(params: {
+  userId: number;
+  fromText: string;
+  toText: string;
+}): Promise<{ mergedTags: string[]; mergedRelatedWords: { text: string; type: string }[] }> {
+  const { userId, fromText, toText } = params;
+  const mergedTags: string[] = [];
+  const mergedRelatedWords: { text: string; type: string }[] = [];
+
+  const original = await prisma.word.findFirst({
+    where: { userId, text: fromText },
+    include: { wordTags: { include: { tag: true } } },
+  });
+  if (!original) return { mergedTags, mergedRelatedWords };
+
+  // 其他单词里指向原单词的关联词，改为指向新拼写；
+  // 原单词自己的关联词随后会按编辑表单里的内容重建。
+  await prisma.relatedWord.updateMany({
+    where: { userId, relatedText: fromText },
+    data: { relatedText: toText },
+  });
+  await prisma.relatedWord.deleteMany({ where: { userId, wordText: fromText } });
+
+  const target = await prisma.word.findFirst({
+    where: { userId, text: toText },
+    include: { wordTags: { include: { tag: true } } },
+  });
+
+  if (!target || target.id === original.id) {
+    // 新拼写不存在：原地改名，id / 单词本关联 / 复习记录全部保留
+    await prisma.word.update({ where: { id: original.id }, data: { text: toText } });
+    return { mergedTags, mergedRelatedWords };
+  }
+
+  // 新拼写已存在：把原单词的单词本关联迁移到目标单词
+  const links = await prisma.wordbookWord.findMany({
+    where: { wordId: original.id },
+    select: { wordbookId: true },
+  });
+  for (const link of links) {
+    await prisma.wordbookWord.upsert({
+      where: { wordbookId_wordId: { wordbookId: link.wordbookId, wordId: target.id } },
+      create: { wordbookId: link.wordbookId, wordId: target.id },
+      update: {},
+    });
+  }
+
+  // 目标单词还没有复习状态时，继承原单词的复习进度
+  const originalState = await prisma.wordReviewState.findUnique({
+    where: { userId_wordId: { userId, wordId: original.id } },
+  });
+  if (originalState) {
+    const targetState = await prisma.wordReviewState.findUnique({
+      where: { userId_wordId: { userId, wordId: target.id } },
+    });
+    if (!targetState) {
+      await prisma.wordReviewState.update({
+        where: { userId_wordId: { userId, wordId: original.id } },
+        data: { wordId: target.id },
+      });
+    }
+  }
+
+  // 目标单词原有的标签与关联词保留，稍后与本次编辑提交的内容取并集
+  mergedTags.push(...target.wordTags.map((wt) => wt.tag.name));
+  const targetRelated = await prisma.relatedWord.findMany({
+    where: { userId, wordText: toText },
+    select: { relatedText: true, type: true },
+  });
+  mergedRelatedWords.push(
+    ...targetRelated
+      .filter((rw) => rw.relatedText && rw.relatedText.toLowerCase() !== toText.toLowerCase())
+      .map((rw) => ({ text: rw.relatedText, type: rw.type }))
+  );
+
+  // 删除原单词（级联清理原单词的标签、单词本关联与复习状态）
+  await prisma.word.delete({ where: { id: original.id } });
+
+  return { mergedTags, mergedRelatedWords };
+}
+
 // POST /api/words -> saveWord
 export async function saveWord(data: {
   text: string;
@@ -103,17 +191,47 @@ export async function saveWord(data: {
   wordbookId?: number;
   // 编辑已有单词时传 true，用所选释义覆盖；新增/加入其他单词本时默认并集合并
   replaceMeanings?: boolean;
+  // 编辑已有单词时传入修改前的拼写；拼写有变化时会把原单词改名/合并，避免旧单词残留
+  originalText?: string;
 }): Promise<Word> {
   const user = await getAuthUser();
   if (!user) throw new Error('未登录');
 
   const userId = user.userId;
-  const { text, tags = [], meanings = [], relatedWords, wordbookId, replaceMeanings = false } = data;
+  const {
+    text,
+    tags = [],
+    meanings = [],
+    relatedWords,
+    wordbookId,
+    replaceMeanings = false,
+    originalText,
+  } = data;
   const textTrim = text.trim();
 
   if (!textTrim) throw new Error('单词不能为空');
 
-  const rwData = relatedWords ?? [];
+  const originalTrim = (originalText ?? '').trim();
+  const rwData: { text: string; type: string }[] = [...(relatedWords ?? [])];
+
+  // 编辑时改了拼写：先把原单词改名/合并掉，再按新拼写执行下面的保存逻辑
+  let mergedTags: string[] = [];
+  if (originalTrim && originalTrim !== textTrim) {
+    const merged = await renameOrMergeWord({
+      userId,
+      fromText: originalTrim,
+      toText: textTrim,
+    });
+    mergedTags = merged.mergedTags;
+    for (const rw of merged.mergedRelatedWords) {
+      const exists = rwData.some(
+        (item) => item.text.toLowerCase() === rw.text.toLowerCase() && item.type === rw.type
+      );
+      if (!exists) rwData.push(rw);
+    }
+  }
+
+  const tagList = Array.from(new Set([...tags, ...mergedTags]));
 
   // Always clean up and recreate related words
   await prisma.relatedWord.deleteMany({
@@ -160,7 +278,7 @@ export async function saveWord(data: {
         meanings: nextMeanings as any,
         wordTags: {
           deleteMany: {},
-          create: tags.map((tag: string) => ({
+          create: tagList.map((tag: string) => ({
             tag: {
               connectOrCreate: {
                 where: { name: tag },
@@ -178,7 +296,7 @@ export async function saveWord(data: {
         text: textTrim,
         meanings: meanings as any,
         wordTags: {
-          create: tags.map((tag: string) => ({
+          create: tagList.map((tag: string) => ({
             tag: {
               connectOrCreate: {
                 where: { name: tag },

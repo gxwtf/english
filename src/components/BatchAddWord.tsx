@@ -247,7 +247,10 @@ export const BatchAddWord = ({
     relatedWords?: RelatedWord[];
   }) => {
     try {
-      await saveWordAction({ ...wordData, wordbookId });
+      // 编辑已保存的单词并改了拼写时，通知服务端把原单词改名/合并，避免旧单词残留
+      const originalText =
+        editingWordIndex !== null ? items[editingWordIndex]?.text : undefined;
+      await saveWordAction({ ...wordData, wordbookId, originalText });
 
       if (editingWordIndex !== null) {
         setItems((prev) => {

@@ -149,20 +149,43 @@ export const AuthenticatedPage = ({ queryWord, wordbookId, wordbookName, readOnl
     relatedWords?: RelatedWord[];
   }) => {
     try {
-      const savedWord = await saveWordAction({ ...wordData, wordbookId, replaceMeanings: !!editingWord });
+      const savedWord = await saveWordAction({
+        ...wordData,
+        wordbookId,
+        replaceMeanings: !!editingWord,
+        // 编辑时改了拼写：服务端据此把原单词改名/合并，避免旧单词残留在词库里
+        originalText: editingWord?.text,
+      });
 
       setWords(prev => {
-        const existingIndex = editingWord
-          ? prev.findIndex(w => w.id === editingWord.id)
-          : prev.findIndex(w => w.text === wordData.text);
+        if (editingWord) {
+          // 编辑：先移除旧条目。修改拼写后保存的单词 id 可能与原来不同
+          //（改名保留 id，合并到已有单词则换成目标单词的 id），
+          // 直接原地替换会留下重复 key。
+          const originalIndex = prev.findIndex(w => w.id === editingWord.id);
+          const rest = prev.filter(w => w.id !== editingWord.id);
+          const existingIndex = rest.findIndex(w => w.id === savedWord.id);
 
+          if (existingIndex >= 0) {
+            const updated = [...rest];
+            updated[existingIndex] = savedWord;
+            return updated;
+          }
+          if (originalIndex >= 0) {
+            const updated = [...rest];
+            updated.splice(Math.min(originalIndex, updated.length), 0, savedWord);
+            return updated;
+          }
+          return [...rest, savedWord];
+        }
+
+        const existingIndex = prev.findIndex(w => w.text === wordData.text);
         if (existingIndex >= 0) {
           const updated = [...prev];
           updated[existingIndex] = savedWord;
           return updated;
-        } else {
-          return [...prev, savedWord];
         }
+        return [...prev, savedWord];
       });
 
       // 刷新数据以确保与服务器一致
