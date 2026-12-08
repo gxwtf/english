@@ -1,11 +1,16 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, X } from 'lucide-react';
+import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, Wand2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { TagSelector } from '@/components/TagSelector';
 import { PhotoWordResultList } from '@/components/PhotoWordResultList';
 import type { PhotoWordEntry } from '@/components/PhotoWordResultList';
@@ -13,12 +18,13 @@ import { recognizeWordsFromImage } from '@/actions/image-recognition';
 import type { RecognitionResult } from '@/actions/image-recognition';
 import { queryWordForms } from '@/actions/query';
 import { preparePhotoWordImage } from '@/lib/image-utils';
-import { applyLemmaConversion } from '@/lib/photo-word-lemma';
+import { buildLemmaTargets } from '@/lib/photo-word-lemma';
 import type { LemmaConvertibleEntry } from '@/lib/photo-word-lemma';
 import type { PhotoWordOccurrence } from '@/lib/ocr';
 import type { DictionaryEntry } from '@/types/dict';
 import type { TagConfig, Word, WordTag } from '@/types/word';
 import { saveWord as saveWordAction } from '@/actions/words';
+import { useToast } from '@/hooks/use-toast';
 
 interface PhotoWordRecognitionProps {
   isOpen: boolean;
@@ -35,25 +41,6 @@ type Polygon = PhotoWordOccurrence['polygon'];
 
 interface ScanEntry extends PhotoWordEntry, LemmaConvertibleEntry {
   polygons: Polygon[];
-}
-
-/** 「转化为原型」是用户的长期偏好，记在 localStorage 里，下次打开自动继承 */
-const CONVERT_TO_LEMMA_KEY = 'photo-word:convert-to-lemma';
-
-function readConvertToLemmaPref(): boolean {
-  try {
-    return window.localStorage.getItem(CONVERT_TO_LEMMA_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeConvertToLemmaPref(value: boolean) {
-  try {
-    window.localStorage.setItem(CONVERT_TO_LEMMA_KEY, value ? '1' : '0');
-  } catch (err) {
-    console.warn('[photo-word] 保存「转化为原型」偏好失败:', err);
-  }
 }
 
 function phraseBox(polygons: Polygon[]): Polygon {
@@ -142,13 +129,10 @@ export const PhotoWordRecognition = ({
   const [loadingDefinitions, setLoadingDefinitions] = useState(false);
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState<string | null>(null);
-  const [convertToLemma, setConvertToLemma] = useState(false);
+  const [confirmConvertOpen, setConfirmConvertOpen] = useState(false);
+  const [converting, setConverting] = useState(false);
   const recognitionRun = useRef(0);
-
-  // 读偏好放在 effect 里而不是 useState 初始化，避免服务端渲染与客户端首帧不一致
-  useEffect(() => {
-    setConvertToLemma(readConvertToLemmaPref());
-  }, []);
+  const { toast } = useToast();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -162,6 +146,8 @@ export const PhotoWordRecognition = ({
     setLoadingDefinitions(false);
     setSaving(undefined);
     setError(null);
+    setConfirmConvertOpen(false);
+    setConverting(false);
     return () => { recognitionRun.current += 1; };
   }, [isOpen]);
 
@@ -249,7 +235,7 @@ export const PhotoWordRecognition = ({
 
   const handleSave = async (target?: PhotoWordEntry) => {
     if (saving || (loadingDefinitions && target?.kind !== 'phrase')) return;
-    const targets = target ? [target] : displayEntries;
+    const targets = target ? [target] : entries;
     if (!targets.length) return;
 
     const run = recognitionRun.current;
@@ -304,15 +290,57 @@ export const PhotoWordRecognition = ({
     }));
   };
 
-  // 「转化为原型」只改变展示与保存的内容；entries 始终保留照片里的原始词形，取消勾选即可复原
-  const { entries: displayEntries, merged } = useMemo(
-    () => (convertToLemma ? applyLemmaConversion(entries) : { entries, merged: 0 }),
-    [entries, convertToLemma],
-  );
+  // 「转化为原型」：把能还原的词换成原型后一次性入库，同一个原型只入一条
+  const lemmaTargets = useMemo(() => buildLemmaTargets(entries), [entries]);
+  const convertibleCount = lemmaTargets.filter(target => target.converted).length;
 
-  const toggleConvertToLemma = (checked: boolean) => {
-    setConvertToLemma(checked);
-    writeConvertToLemmaPref(checked);
+  const handleConvertToLemma = async () => {
+    if (converting || saving || loadingDefinitions || !lemmaTargets.length) return;
+
+    const run = recognitionRun.current;
+    setConverting(true);
+    setError(null);
+    const savedIds = new Set<string>();
+    for (const target of lemmaTargets) {
+      try {
+        await saveWordAction({
+          text: target.text,
+          meanings: target.selected,
+          tags: selectedTags,
+          wordbookId,
+        });
+        savedIds.add(target.entry.id);
+      } catch (err) {
+        console.error(`保存 ${target.text} 失败:`, err);
+      }
+    }
+
+    if (run === recognitionRun.current) {
+      setEntries(previous => previous.filter(entry => !savedIds.has(entry.id)));
+      setConverting(false);
+      const failed = lemmaTargets.length - savedIds.size;
+      if (failed) {
+        setError(`${failed} 个单词添加失败，请重试`);
+      } else {
+        toast({
+          variant: 'success',
+          title: `已添加 ${savedIds.size} 个单词`,
+          description: convertibleCount > 0
+            ? `其中 ${convertibleCount} 个已转化为原型，重复的已自动合并`
+            : '重复的单词已自动合并',
+        });
+      }
+    }
+
+    try {
+      if (savedIds.size) await onWordAdded?.();
+    } catch (err) {
+      console.error('刷新单词本失败:', err);
+      if (run === recognitionRun.current) setError('单词已添加，暂时无法刷新单词本');
+    }
+
+    if (run !== recognitionRun.current) return;
+    setConfirmConvertOpen(false);
   };
 
   const isResults = step === 'results';
@@ -393,7 +421,7 @@ export const PhotoWordRecognition = ({
                       {imageSize && (
                         <svg viewBox={`0 0 ${imageSize.width} ${imageSize.height}`} preserveAspectRatio="none"
                           aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full">
-                          {displayEntries.flatMap(entry => entry.polygons.map((polygon, index) => (
+                          {entries.flatMap(entry => entry.polygons.map((polygon, index) => (
                             <polygon key={`${entry.id}:${index}`}
                               points={polygon.map(point => point.join(',')).join(' ')}
                               className={entry.kind === 'phrase' ? 'fill-violet-500/20 stroke-violet-600 dark:fill-violet-400/25 dark:stroke-violet-400' : 'fill-blue-500/15 stroke-blue-600 dark:fill-blue-400/20 dark:stroke-blue-400'}
@@ -407,39 +435,32 @@ export const PhotoWordRecognition = ({
 
                 <section className="min-w-0 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold">识别结果 ({displayEntries.length})</h3>
-                    {displayEntries.length > 0 && (
-                      <Button size="sm" disabled={!!saving || loadingDefinitions} onClick={() => handleSave()}>
-                        <Plus />
-                        {saving === 'all' ? '正在添加…' : '全部添加'}
-                      </Button>
-                    )}
+                    <h3 className="text-base font-semibold">识别结果 ({entries.length})</h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {entries.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!!saving || converting || loadingDefinitions || !lemmaTargets.length}
+                          onClick={() => setConfirmConvertOpen(true)}
+                        >
+                          <Wand2 />
+                          转化为原型
+                        </Button>
+                      )}
+                      {entries.length > 0 && (
+                        <Button size="sm" disabled={!!saving || converting || loadingDefinitions} onClick={() => handleSave()}>
+                          <Plus />
+                          {saving === 'all' ? '正在添加…' : '全部添加'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <TagSelector allTagConfigs={allTagConfigs} selectedTags={selectedTags}
                     onTagsChange={setSelectedTags} onTagsUpdate={onTagsUpdate} />
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <div className="flex items-center gap-2">
-                      <Checkbox
-                        id="photo-convert-lemma"
-                        checked={convertToLemma}
-                        onCheckedChange={checked => toggleConvertToLemma(checked === true)}
-                        disabled={!!saving}
-                      />
-                      <Label htmlFor="photo-convert-lemma" className="cursor-pointer font-normal">
-                        转化为原型
-                      </Label>
-                    </div>
-                    <span className="text-xs text-muted-foreground">
-                      {convertToLemma
-                        ? merged > 0
-                          ? `已转为原型，合并了 ${merged} 个重复/变形词`
-                          : '变形词会换成原型，重复的会被合并'
-                        : '保留照片里的原始词形'}
-                    </span>
-                  </div>
                   {loadingDefinitions && <p role="status" className="text-sm text-muted-foreground">正在查询单词释义…</p>}
                   <PhotoWordResultList
-                    entries={displayEntries}
+                    entries={entries}
                     saving={saving}
                     loadingDefinitions={loadingDefinitions}
                     disabled={!!saving}
@@ -452,6 +473,44 @@ export const PhotoWordRecognition = ({
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmConvertOpen} onOpenChange={open => { if (!converting) setConfirmConvertOpen(open); }}>
+        <DialogContent aria-describedby={undefined} className="sm:max-w-md" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>转化为原型并添加？</DialogTitle>
+            <DialogDescription>
+              将把识别结果里的 {lemmaTargets.length} 个单词加入单词本
+              {convertibleCount > 0 ? `，其中 ${convertibleCount} 个会换成原型` : ''}
+              ，重复的会自动合并。添加后不能撤销。
+            </DialogDescription>
+          </DialogHeader>
+
+          {convertibleCount > 0 && (
+            <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2 text-sm">
+              {lemmaTargets.filter(target => target.converted).slice(0, 8).map(target => (
+                <li key={target.entry.id} className="flex items-center gap-1.5">
+                  <span lang="en" className="text-muted-foreground line-through">{target.entry.text}</span>
+                  <span aria-hidden="true" className="text-muted-foreground">→</span>
+                  <span lang="en" className="font-medium">{target.text}</span>
+                </li>
+              ))}
+              {convertibleCount > 8 && (
+                <li className="text-xs text-muted-foreground">还有 {convertibleCount - 8} 个…</li>
+              )}
+            </ul>
+          )}
+
+          <DialogFooter>
+            <Button variant="ghost" disabled={converting} onClick={() => setConfirmConvertOpen(false)}>
+              取消
+            </Button>
+            <Button disabled={converting} onClick={handleConvertToLemma}>
+              <Wand2 />
+              {converting ? '正在添加…' : '确认添加'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>
