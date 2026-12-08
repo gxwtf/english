@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, Wand2, X } from 'lucide-react';
+import { Highlighter, Image as ImageIcon, LoaderCircle, Plus, TriangleAlert, Wand2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -483,9 +483,17 @@ export const PhotoWordRecognition = ({
             <DialogDescription>
               将把识别结果里的 {lemmaTargets.length} 个单词加入单词本
               {convertibleCount > 0 ? `，其中 ${convertibleCount} 个会换成原型` : ''}
-              ，重复的会自动合并。添加后不能撤销。
+              ，重复的会自动合并。
             </DialogDescription>
           </DialogHeader>
+
+          <p
+            role="note"
+            className="flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span>添加后不能撤销。需要保留原词的，请先单独点「添加」，再执行转化。</span>
+          </p>
 
           {convertibleCount > 0 && (
             <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2 text-sm">
