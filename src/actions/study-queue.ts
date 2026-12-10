@@ -196,12 +196,15 @@ export async function createStudyPractice(source: StudyPracticeSource, request: 
   const required = counts.n + counts.m;
   // 巩固练习（sourceQuestionId）时，pool 就是上一次练习涉及的单词；
   // 不再按原单词本过滤，避免单词被移出单词本后这次练习被悄悄减题。
+  // 巩固练习也不走背词队列：原范围的队列属于 book:/all，拿来抽词既会混入无关单词、
+  // 又会把队列进度往后推，所以这里固定关闭（不看前端传的 useSpacedRepetition）。
+  const useQueue = !source.sourceQuestionId && request.useSpacedRepetition !== false;
   const chosen = await pickForStudy(
     userId,
     scope,
     pool,
     required,
-    request.useSpacedRepetition !== false,
+    useQueue,
     source.sourceQuestionId ? { wordbookFilterIds: null } : undefined,
   );
   const { wordIds, studyQueue } = chosen;

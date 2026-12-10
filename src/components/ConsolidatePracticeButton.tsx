@@ -82,6 +82,7 @@ export function ConsolidatePracticeButton({ sourceQuestionId, wordIds, relatedWo
         maxWords={validWordCount}
         relatedWordsCount={relatedWordsCount}
         studySource={{ sourceQuestionId }}
+        queueEnabled={false}
       />
     </div>
   );

@@ -29,6 +29,11 @@ interface AIQuestionTypeSelectorProps {
   /** 未手动选词时的提示（例如"未选择单词，将复习筛选后的全部 N 个单词"） */
   selectionHint?: string | null;
   studySource?: StudyPracticeSource;
+  /**
+   * 这个入口走不走背词队列。false 时既不显示「智能挑选单词」开关，
+   * 也不显示队列状态栏，抽词一律直接从当前词池随机取样（巩固练习用）。
+   */
+  queueEnabled?: boolean;
 }
 
 const questionTypes = [
@@ -76,7 +81,7 @@ const questionTypes = [
   },
 ];
 
-export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, relatedWordsCount, selectionHint, studySource }: AIQuestionTypeSelectorProps) => {
+export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, relatedWordsCount, selectionHint, studySource, queueEnabled = true }: AIQuestionTypeSelectorProps) => {
   const [selectedType, setSelectedType] = useState<QuestionType | null>(null);
   const [questionN, setQuestionN] = useState<number | ''>(5);
   const [questionM, setQuestionM] = useState<number | ''>(0);
@@ -141,8 +146,10 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
   }, [allowFormChange]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    // 不显示这个开关的入口（巩固练习）不要把它写成 false，免得覆盖其它页面的偏好
+    if (!queueEnabled) return;
     localStorage.setItem(STORAGE_KEY_USE_SPACED_REPETITION, String(useSpacedRepetition));
-  }, [useSpacedRepetition]);
+  }, [useSpacedRepetition, queueEnabled]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
     localStorage.setItem(STORAGE_KEY_WORD_CARD_AI_SENTENCES, String(wordCardAiSentences));
@@ -253,7 +260,7 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
       type: selectedType,
       includeRelatedWords,
       allowFormChange: selectedType === 'fill-blank' ? allowFormChange : false,
-      useSpacedRepetition,
+      useSpacedRepetition: queueEnabled && useSpacedRepetition,
     };
     if (selectedType === 'fill-blank') {
       options.fillBlank = { n: typeof questionN === 'number' ? questionN : 1, m: typeof questionM === 'number' ? questionM : 0 };
@@ -316,21 +323,25 @@ export const AIQuestionTypeSelector = ({ isOpen, onClose, onGenerate, maxWords, 
                 {selectionHint}
               </p>
             )}
-            {isOpen && studySource && <StudyQueueStatus source={studySource} active={useSpacedRepetition} />}
-            <label className="flex items-start gap-3 cursor-pointer select-none">
-              <Checkbox
-                id="use-spaced-repetition"
-                checked={useSpacedRepetition}
-                onCheckedChange={(checked) => setUseSpacedRepetition(!!checked)}
-                className="mt-0.5"
-              />
-              <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer shrink-0 whitespace-nowrap">
-                智能挑选单词
-              </span>
-              <span className="text-xs text-muted-foreground">
-                — 先挑该复习的，再补没背过的；关掉就从当前范围随机凑
-              </span>
-            </label>
+            {queueEnabled && (
+              <>
+                {isOpen && studySource && <StudyQueueStatus source={studySource} active={useSpacedRepetition} />}
+                <label className="flex items-start gap-3 cursor-pointer select-none">
+                  <Checkbox
+                    id="use-spaced-repetition"
+                    checked={useSpacedRepetition}
+                    onCheckedChange={(checked) => setUseSpacedRepetition(!!checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer shrink-0 whitespace-nowrap">
+                    智能挑选单词
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    — 先挑该复习的，再补没背过的；关掉就从当前范围随机凑
+                  </span>
+                </label>
+              </>
+            )}
             <label className="flex items-start gap-3 cursor-pointer select-none mt-3">
               <Checkbox
                 id="include-related-words"
