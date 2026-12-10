@@ -37,8 +37,10 @@ export function extractJSONFromAIContent(rawContent: string, requiredFields: str
   content = content.replace(/: *int([ ,}])/g, ': 0$1');
   content = content.replace(/: *number([ ,}])/g, ': 0$1');
   content = content.replace(/: *float([ ,}])/g, ': 0$1');
-  // 修复 "..." 无效内容
-  content = content.replace(/"[^"]*\.\.\.[^"]*"/g, '""');
+  // 修复「整段都是占位符」的字符串（如 "..." / "…" / "待补"）。
+  // 注意：不能写成 /"[^"]*\.\.\.[^"]*"/，那会把任何含省略号的正常文本整段清空——
+  // AI 点评里常引用题干片段（如 a new ... of science），之前正是因此变成空点评。
+  content = content.replace(/"(?:\s*(?:\.{3,}|…+|待补|待补充|TODO)\s*)"/g, '""');
 
   try {
     return JSON.parse(content);
