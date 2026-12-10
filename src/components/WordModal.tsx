@@ -50,6 +50,13 @@ function mergeMeaningsWithSaved(dictMeanings: Meaning[], savedMeanings: Meaning[
   return [...dictMeanings, ...extras];
 }
 
+// 判断两次查询是不是同一个词（忽略大小写与首尾空格）。
+// 编辑模式下只有“还是这个词”时才允许保留已选释义；一旦换成别的词，
+// 旧词的释义不能带进新词的列表。
+function isSameWordText(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+}
+
 export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [], queryWord, allTagConfigs, onTagsUpdate, onWordAdded, wordbookId, zIndex = 50 }: WordModalProps) => {
   const [word, setWord] = useState('');
   const [dictionaryData, setDictionaryData] = useState<DictionaryEntry | null>(null);
@@ -66,6 +73,8 @@ export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [],
   const [showBatchAdd, setShowBatchAdd] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const currentWordRef = useRef('');
+  // 查询序号：只接受最后一次查询的结果，避免连续查询时旧结果覆盖新结果
+  const searchRequestRef = useRef(0);
   // 自定义释义输入状态
   const [customMeaningContent, setCustomMeaningContent] = useState('');
   const [customMeaningType, setCustomMeaningType] = useState('');
@@ -129,17 +138,24 @@ export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [],
         try {
           const result = await queryWord(searchedWord);
           if (result && currentWordRef.current === searchedWord) {
-            const savedMeanings = initialWord?.meanings ?? [];
+            // 只有还在编辑最初那个词时才合并它已保存的释义；
+            // 搜索框改成别的词后，旧词的释义必须丢弃。
+            const savedMeanings = isSameWordText(searchedWord, initialWord.text)
+              ? (initialWord.meanings ?? [])
+              : [];
             setDictionaryData({
               ...result,
               meaning: mergeMeaningsWithSaved(result.meaning ?? [], savedMeanings),
             });
             setOriginalDictData(result);
           } else {
+            const savedMeanings = isSameWordText(searchedWord, initialWord.text)
+              ? (initialWord.meanings ?? [])
+              : [];
             setDictionaryData({
               word: searchedWord,
               pronunciation: '',
-              meaning: mergeMeaningsWithSaved([], initialWord?.meanings ?? []),
+              meaning: mergeMeaningsWithSaved([], savedMeanings),
             });
           }
         } catch (err) {
@@ -160,22 +176,25 @@ export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [],
       return;
     }
 
+    const newSearchedWord = word.trim();
+    // 手动查询也要参与“最后一次查询”保护：连续点击/回车时只采用最新结果
+    const requestId = ++searchRequestRef.current;
     setLoading(true);
     setError('');
-    const newSearchedWord = word.trim();
     setSearchedWord(newSearchedWord);
+    currentWordRef.current = newSearchedWord;
+
+    // 是否仍是当前正在编辑/查看的那个词。
+    // 编辑模式下换成别的词时，不能再把旧词已选/已保存的释义合并进列表。
+    const stillSameWord = isSameWordText(newSearchedWord, searchedWord);
 
     try {
       const result = await queryWord(newSearchedWord);
+      if (requestId !== searchRequestRef.current) return;
 
-      // 在编辑模式下（不清空释义时），保留已选择的释义
-      if (!clearSelectedMeanings && selectedMeanings.length > 0) {
-        // 创建新的 dictionaryData，包含词典释义和已选择的释义
+      // 在编辑模式下查询同一个词（例如刷新词典），保留已选择的释义
+      if (!clearSelectedMeanings && stillSameWord && selectedMeanings.length > 0) {
         const newMeanings = result ? result.meaning : [];
-        const selectedMeaningKeys = new Set(
-          selectedMeanings.map(m => `${m.content}-${m.type}`)
-        );
-
         // 合并释义：先添加词典释义，再添加不在词典中的已选择释义
         const mergedMeanings = [
           ...newMeanings,
@@ -184,15 +203,14 @@ export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [],
           ))
         ];
 
-        const newDictData = {
-          word: newSearchedWord,
+        setDictionaryData({
+          word: result?.word || newSearchedWord,
           pronunciation: result?.pronunciation || '',
           meaning: mergedMeanings
-        };
-        setDictionaryData(newDictData);
+        });
         setOriginalDictData(result);
       } else {
-        // 添加模式下，直接使用词典数据
+        // 新词：只展示新词自己的词典数据，旧词的已选释义一并清空
         if (result) {
           setDictionaryData(result);
           setOriginalDictData(result);
@@ -204,14 +222,28 @@ export const WordModal = ({ isOpen, onClose, onSave, initialWord, allWords = [],
           });
           setOriginalDictData(null);
         }
-        // 清空已选择的释义
         setSelectedMeanings([]);
+        cancelEdit();
       }
     } catch (err) {
+      if (requestId !== searchRequestRef.current) return;
       setError('查询失败，请重试');
       console.error(err);
+      // 换了词却查询失败时，不能继续显示上一个词的释义
+      if (!clearSelectedMeanings && !stillSameWord) {
+        setDictionaryData({
+          word: newSearchedWord,
+          pronunciation: '',
+          meaning: []
+        });
+        setOriginalDictData(null);
+        setSelectedMeanings([]);
+        cancelEdit();
+      }
     } finally {
-      setLoading(false);
+      if (requestId === searchRequestRef.current) {
+        setLoading(false);
+      }
     }
   };
 
