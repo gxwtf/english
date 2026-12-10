@@ -1,6 +1,11 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/*
+ * Tailwind 在 PostCSS 阶段扫描全仓源码生成工具类，它只把这份 globals.css 当作依赖；
+ * 组件里新增/删除的 class 不一定能让构建缓存失效。改完组件后请确认
+ * .next/static/css/*.css（或线上整页 CSS）里真的出现了新规则，别只看 DOM 上的 class 名。
+ */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
