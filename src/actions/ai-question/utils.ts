@@ -385,6 +385,171 @@ export async function gradeFillBlankAnswerBatch(
   });
 }
 
+interface FillBlankGradeItem {
+  sentence?: string;
+  /** 词义填空的题目字段（英文释义），与 sentence 二选一 */
+  definition?: string;
+  answer: string;
+  originalWord?: string;
+}
+
+/** 构造选词填空 / 词义填空单题的点评 prompt，供正常批改与补点评共用。 */
+function buildFillBlankGradingPrompts(
+  questionType: string,
+  question: FillBlankGradeItem,
+  userAnswer: string,
+): { systemPrompt: string; userPrompt: string; judgeWithAI: boolean; exactMatch: boolean } {
+  const exactMatch = userAnswer === question.answer;
+  if (questionType === 'definition-fill-blank') {
+    return {
+      exactMatch,
+      judgeWithAI: false,
+      systemPrompt: `你是一位专业的英语老师。请根据英文释义、标准答案单词和用户答案，生成一句点评。
+
+## 点评要求：
+- 解释这个单词的含义和用法（包括词性、常见语境、搭配等）
+- 可以补充说明这个释义的关键特征
+- 如果用户答对了，肯定用户的理解并简要说明单词特点
+- 如果用户答错了，解释为什么用户错了（可能的原因：词义混淆、拼写错误、形近词干扰等）
+- 点评要简洁明了，1-2 句话即可
+- feedback 必须是非空的中文点评，不能返回空字符串
+
+## 重要：
+- 在生成点评之前，请先用 <reason> 和 </reason> 标签包裹你的思考过程
+- 思考内容包括：释义分析、答案单词分析、用户答案分析
+- 在 </reason> 之后再输出最终的 JSON 答案
+- JSON 格式：{"feedback": "点评内容"}
+- 只返回 JSON，不要其他文字`,
+      userPrompt: `英文释义：${question.definition ?? question.sentence ?? ''}
+标准答案单词：${question.answer}
+用户答案：${userAnswer}
+是否正确：${exactMatch ? '正确' : '错误'}`,
+    };
+  }
+
+  return {
+    exactMatch,
+    judgeWithAI: true,
+    systemPrompt: `你是一位专业的英语老师。请判断用户答案是否可接受，并生成一句点评。
+
+## 判分要求（最重要）：
+- 用户答案与标准答案完全一致（忽略首尾空格）时，判为正确。
+- 用户答案与标准答案不同时，只有同时满足以下条件才判为正确：
+  1. 它是标准答案对应单词的另一种正确词形（同一词根的时态、单复数、词性等变化），而不是另一个单词；
+  2. 把它填入句子后，句子在语法和语义上都成立；
+  3. 题目句子本身没有排除这种词形（例如句中已有明确的时间线索）。
+- 如果题目句子缺少明确的时间/语境线索，用户的词形与标准答案不同但在语法上同样成立，应判为正确，并在点评中说明「本题句子存在歧义，两种形式都成立」。
+- 不同单词（即使意思相近）、拼写错误、填入后语法不成立的词形，判为错误。
+
+## 点评要求：
+- 至少需要翻译这句话（中文）
+- 解释为什么用这个词（包括词性、语境、搭配等）
+- 如果判为错误，还需要解释为什么用户错了（可能的原因：词义混淆、语法错误、语境理解偏差等）
+- 如果判为正确但词形与标准答案不同，要说明用户的词形为什么成立，以及标准答案采用的是哪种形式
+- 点评必须只依据题目句子中实际出现的词句，不得虚构句子中没有的时间状语或语境
+- 点评要简洁明了，1-2 句话即可
+- feedback 必须是非空的中文点评，不能返回空字符串
+
+## 重要：
+- 在生成点评之前，请先用 <reason> 和 </reason> 标签包裹你的思考过程
+- 思考内容包括：句子分析、答案分析、用户答案分析
+- 在 </reason> 之后再输出最终的 JSON 答案
+- JSON 格式：{"isCorrect": true, "feedback": "点评内容"}
+- 只返回 JSON，不要其他文字`,
+    userPrompt: `题目句子：${question.sentence ?? question.definition ?? ''}
+标准答案：${question.answer}${question.originalWord && question.originalWord !== question.answer ? `（原词：${question.originalWord}）` : ''}
+用户答案：${userAnswer}`,
+  };
+}
+
+/**
+ * 单题点评：AI 返回空 feedback / 解析失败时再要一次，仍为空则用可读的兜底句，
+ * 确保每道题都有可见的解析，而不是留下空白的「AI 点评」。
+ */
+async function gradeFillBlankItem(
+  questionType: string,
+  question: FillBlankGradeItem,
+  index: number,
+  userAnswer: string,
+): Promise<{ result: GradeResult; ok: boolean }> {
+  const { systemPrompt, userPrompt, judgeWithAI, exactMatch } = buildFillBlankGradingPrompts(
+    questionType,
+    question,
+    userAnswer,
+  );
+  const failureResult = (feedback: string): GradeResult => ({
+    questionId: index,
+    standardAnswer: question.answer,
+    ...(judgeWithAI ? { isCorrect: exactMatch } : {}),
+    feedback,
+  });
+
+  const tryOnce = async (prompt: string) => {
+    const result = await callOpenAI(systemPrompt, {
+      prompt,
+      timeout: 180000,
+    });
+    const content = result?.content?.trim();
+    if (!content) return null;
+    try {
+      return extractJSONFromAIContent(content, ['feedback']) as {
+        feedback?: unknown;
+        isCorrect?: boolean | string;
+      };
+    } catch (e) {
+      console.error('JSON 解析失败，原始内容:', content.substring(0, 500));
+      return null;
+    }
+  };
+
+  let parsed: { feedback?: unknown; isCorrect?: boolean | string } | null = null;
+  try {
+    parsed = await tryOnce(userPrompt);
+  } catch (apiError) {
+    console.error('AI 点评 API 调用失败:', apiError);
+    return { result: failureResult('AI 点评生成失败，请稍后点「重新批改」重试。'), ok: false };
+  }
+
+  const readFeedback = (value: { feedback?: unknown } | null): string =>
+    typeof value?.feedback === 'string' ? value.feedback.trim() : '';
+
+  if (!readFeedback(parsed)) {
+    // 有些模型在「答案完全正确」时会返回 {"feedback": ""}；再明确要求一次非空点评。
+    try {
+      parsed = await tryOnce(
+        `${userPrompt}
+
+上一次返回的 feedback 是空字符串。请必须返回非空的中文点评（至少 15 个汉字），按要求的 JSON 格式输出。`,
+      );
+    } catch (apiError) {
+      console.error('AI 空点评重试失败:', apiError);
+    }
+  }
+
+  const feedback = readFeedback(parsed);
+  if (!feedback) {
+    // 重试仍为空：仍然给用户一句能看懂的解析，不能留空。
+    const fallback = userAnswer
+      ? `本题标准答案为 ${question.answer}。你的答案「${userAnswer}」与标准答案${exactMatch ? '一致' : '不一致'}，请对照题目句子理解该词在句中的用法。`
+      : `本题标准答案为 ${question.answer}，你没有作答。请对照题目句子理解该词在句中的用法。`;
+    console.warn('[fill-blank] AI 未返回有效点评，使用兜底解析:', question.answer);
+    // 兜底解析本身就足以展示，不能因此把整题标记成「批改失败」。
+    return { result: failureResult(fallback), ok: true };
+  }
+
+  const acceptedByAI =
+    judgeWithAI && (parsed?.isCorrect === true || parsed?.isCorrect === 'true');
+  return {
+    ok: true,
+    result: {
+      questionId: index,
+      standardAnswer: question.answer,
+      ...(judgeWithAI ? { isCorrect: exactMatch || acceptedByAI } : {}),
+      feedback,
+    },
+  };
+}
+
 async function doGradeFillBlankAnswerBatch(
   questionId: string,
   answers: Record<number, string>
@@ -431,116 +596,9 @@ async function doGradeFillBlankAnswerBatch(
     });
     const question = questions[i];
     const userAnswer = answers[i]?.trim() || '';
-    const exactMatch = userAnswer === question.answer;
-
-    // 根据题型选择不同的 prompt
-    let systemPrompt: string;
-    let userPrompt: string;
-    // 选词填空：用户填写的词形可能合法但不是标准答案（如时态不同），交给 AI 复核是否可接受
-    let judgeWithAI = false;
-
-    if (questionType === 'definition-fill-blank') {
-      // 词义填空题型：题目是英文释义，答案是单词
-      systemPrompt = `你是一位专业的英语老师。请根据英文释义、标准答案单词和用户答案，生成一句点评。
-
-## 点评要求：
-- 解释这个单词的含义和用法（包括词性、常见语境、搭配等）
-- 可以补充说明这个释义的关键特征
-- 如果用户答对了，肯定用户的理解并简要说明单词特点
-- 如果用户答错了，解释为什么用户错了（可能的原因：词义混淆、拼写错误、形近词干扰等）
-- 点评要简洁明了，1-2 句话即可
-
-## 重要：
-- 在生成点评之前，请先用 <reason> 和 </reason> 标签包裹你的思考过程
-- 思考内容包括：释义分析、答案单词分析、用户答案分析
-- 在 </reason> 之后再输出最终的 JSON 答案
-- JSON 格式：{"feedback": "点评内容"}
-- 只返回 JSON，不要其他文字`;
-
-      userPrompt = `英文释义：${question.sentence}
-标准答案单词：${question.answer}
-用户答案：${userAnswer}
-是否正确：${exactMatch ? '正确' : '错误'}`;
-    } else {
-      // 选词填空：题目是完整句子，AI 需要复核用户词形是否成立
-      judgeWithAI = true;
-      systemPrompt = `你是一位专业的英语老师。请判断用户答案是否可接受，并生成一句点评。
-
-## 判分要求（最重要）：
-- 用户答案与标准答案完全一致（忽略首尾空格）时，判为正确。
-- 用户答案与标准答案不同时，只有同时满足以下条件才判为正确：
-  1. 它是标准答案对应单词的另一种正确词形（同一词根的时态、单复数、词性等变化），而不是另一个单词；
-  2. 把它填入句子后，句子在语法和语义上都成立；
-  3. 题目句子本身没有排除这种词形（例如句中已有明确的时间线索）。
-- 如果题目句子缺少明确的时间/语境线索，用户的词形与标准答案不同但在语法上同样成立，应判为正确，并在点评中说明「本题句子存在歧义，两种形式都成立」。
-- 不同单词（即使意思相近）、拼写错误、填入后语法不成立的词形，判为错误。
-
-## 点评要求：
-- 至少需要翻译这句话（中文）
-- 解释为什么用这个词（包括词性、语境、搭配等）
-- 如果判为错误，还需要解释为什么用户错了（可能的原因：词义混淆、语法错误、语境理解偏差等）
-- 如果判为正确但词形与标准答案不同，要说明用户的词形为什么成立，以及标准答案采用的是哪种形式
-- 点评必须只依据题目句子中实际出现的词句，不得虚构句子中没有的时间状语或语境
-- 点评要简洁明了，1-2 句话即可
-
-## 重要：
-- 在生成点评之前，请先用 <reason> 和 </reason> 标签包裹你的思考过程
-- 思考内容包括：句子分析、答案分析、用户答案分析
-- 在 </reason> 之后再输出最终的 JSON 答案
-- JSON 格式：{"isCorrect": true, "feedback": "点评内容"}
-- 只返回 JSON，不要其他文字`;
-
-      userPrompt = `题目句子：${question.sentence}
-标准答案：${question.answer}${question.originalWord && question.originalWord !== question.answer ? `（原词：${question.originalWord}）` : ''}
-用户答案：${userAnswer}`;
-    }
-
-    // 失败兜底：选词填空只按精确匹配判定，词义填空沿用原有逻辑（不写 isCorrect）
-    const failureResult = (feedback: string): GradeResult => ({
-      questionId: i,
-      standardAnswer: question.answer,
-      ...(judgeWithAI ? { isCorrect: exactMatch } : {}),
-      feedback,
-    });
-
-    let result: Awaited<ReturnType<typeof callOpenAI>>;
-    try {
-      result = await callOpenAI(systemPrompt, {
-        prompt: userPrompt,
-        timeout: 180000,
-      });
-    } catch (apiError) {
-      console.error('AI 点评 API 调用失败:', apiError);
-      gradingSuccess = false;
-      results.push(failureResult('AI 点评生成失败'));
-      continue;
-    }
-
-    let content = result?.content?.trim();
-    if (!content) {
-      console.error('AI 返回内容为空');
-      results.push(failureResult('AI 点评生成失败'));
-      continue;
-    }
-
-    let parsedFeedback: { feedback: string; isCorrect?: boolean | string };
-    try {
-      parsedFeedback = extractJSONFromAIContent(content, ['feedback']);
-    } catch (e) {
-      console.error('JSON 解析失败，原始内容:', result.content?.substring(0, 500));
-      results.push(failureResult('AI 点评生成失败'));
-      continue;
-    }
-
-    const acceptedByAI =
-      judgeWithAI && (parsedFeedback.isCorrect === true || parsedFeedback.isCorrect === 'true');
-
-    results.push({
-      questionId: i,
-      standardAnswer: question.answer,
-      ...(judgeWithAI ? { isCorrect: exactMatch || acceptedByAI } : {}),
-      feedback: parsedFeedback.feedback,
-    });
+    const graded = await gradeFillBlankItem(questionType, question, i, userAnswer);
+    if (!graded.ok) gradingSuccess = false;
+    results.push(graded.result);
   }
 
   setAIProgress(progressKey, { percent: 92, stage: '正在保存批改结果...' });
@@ -568,6 +626,51 @@ async function doGradeFillBlankAnswerBatch(
     setAIProgress(progressKey, { percent: 100, stage: '批改失败', done: true });
   }
 
+  return results;
+}
+
+/**
+ * 为已保存但缺少 AI 点评的题目补生成点评。
+ * 用于修复历史数据：旧版本可能在 feedback 为空时仍把结果写库，
+ * 页面因此只显示题目、不显示「AI 点评」。只补空项，不改动已有点评。
+ */
+export async function regradeMissingFeedback(questionId: string): Promise<GradeResult[] | null> {
+  const user = await getAuthUser();
+  if (!user) return null;
+
+  const q = await prisma.questionQueue.findUnique({ where: { id: questionId } });
+  if (!q) return null;
+  if (q.userId !== user.userId) return null;
+  if (q.status !== 'ANSWERED' && q.status !== 'GRADING_FAILED') return null;
+
+  const content = q.questionContent as any;
+  const questions: FillBlankGradeItem[] = Array.isArray(content?.questions) ? content.questions : [];
+  const saved = q.gradingResult as GradeResult[] | null;
+  if (!Array.isArray(saved) || saved.length === 0) return null;
+
+  const missing = saved.filter(item => !item?.feedback || !String(item.feedback).trim());
+  if (missing.length === 0) return null;
+
+  const lastAnswer = (q.lastAnswer as Record<string, unknown> | null) ?? {};
+  const questionType = q.questionType as string;
+  let changed = false;
+  const results = [...saved];
+
+  for (const item of missing) {
+    const index = Number(item.questionId);
+    const question = questions[index];
+    if (!question) continue;
+    const userAnswer = String(lastAnswer[index] ?? '').trim();
+    const graded = await gradeFillBlankItem(questionType, question, index, userAnswer);
+    const at = results.findIndex(r => Number(r.questionId) === index);
+    if (at >= 0) {
+      results[at] = { ...results[at], ...graded.result };
+      changed = true;
+    }
+  }
+
+  if (!changed) return null;
+  await saveGradingResult(questionId, results);
   return results;
 }
 

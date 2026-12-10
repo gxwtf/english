@@ -49,7 +49,14 @@ export async function lockStudyUser(tx: Prisma.TransactionClient, userId: number
   await tx.$queryRaw`SELECT "userId" FROM "User" WHERE "userId" = ${userId} FOR UPDATE`;
 }
 
-export async function pickForStudy(userId: number, scope: string, poolWordIds: number[], count: number, useForgettingCurve: boolean) {
+export async function pickForStudy(
+  userId: number,
+  scope: string,
+  poolWordIds: number[],
+  count: number,
+  useForgettingCurve: boolean,
+  options?: { wordbookFilterIds?: number[] | null },
+) {
   return prisma.$transaction(async tx => {
     await lockStudyUser(tx, userId);
     const user = await tx.user.findUniqueOrThrow({ where: { userId }, select: { studyQueueSettings: true } });
@@ -57,7 +64,13 @@ export async function pickForStudy(userId: number, scope: string, poolWordIds: n
     const key = { userId, scope };
     const stored = await tx.studyQueue.findUnique({ where: { userId_scope: key } });
     const queue = readStudyEntries(stored?.entries);
-    const bookIds = scope.startsWith('book:') || scope.startsWith('books:') ? scope.split(':')[1].split(',').map(Number) : [];
+    // 巩固练习等「按指定 wordIds 重新出题」的场景不应该再按单词本过滤：
+    // 这些词可能已经移出了原单词本，但它们确实是本次要练习的词。
+    const bookIds = options && 'wordbookFilterIds' in options
+      ? options.wordbookFilterIds ?? []
+      : scope.startsWith('book:') || scope.startsWith('books:')
+        ? scope.split(':')[1].split(',').map(Number)
+        : [];
     const words = await tx.word.findMany({
       where: {
         userId, id: { in: [...new Set([...poolWordIds, ...queue.map(w => w.wordId)])] },

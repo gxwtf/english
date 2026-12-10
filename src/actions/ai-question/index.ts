@@ -62,6 +62,7 @@ export {
   gradeTranslateAnswerBatch,
   gradeFillBlankAnswerBatch,
   saveGradingResult,
+  regradeMissingFeedback,
   getQuestionWordMeanings,
   type GradeResult,
   type QuestionWordMeaning,

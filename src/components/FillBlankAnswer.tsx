@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { submitAnswer, gradeFillBlankAnswerBatch, loadGradingResult, GradeResult, resetQuestion as resetQuestionAction, markQuestionAsGradingFailed } from '@/actions/ai-question';
+import { submitAnswer, gradeFillBlankAnswerBatch, loadGradingResult, regradeMissingFeedback, GradeResult, resetQuestion as resetQuestionAction, markQuestionAsGradingFailed } from '@/actions/ai-question';
 import { WordMeaningsDisplay } from '@/components/WordMeaningsDisplay';
 import { AIProgressDisplay } from '@/components/AIProgressDisplay';
 import { useAIProgress } from '@/hooks/useAIProgress';
@@ -228,6 +228,25 @@ export function FillBlankAnswer({ questionId, words, questions, thinking, lastAn
       setIsRetryingGrading(false);
     }
   }, [questionId, lastAnswer, router]);
+
+  // 历史数据自愈：旧版本可能把空的 AI 点评写进 gradingResult，
+  // 页面只显示题目不显示解析。这里检测到空点评时自动补生成一次。
+  const requestedFeedbackBackfill = useRef(false);
+  useEffect(() => {
+    if (requestedFeedbackBackfill.current) return;
+    const results = gradingResults || savedGradingResults;
+    if (!results?.length) return;
+    if (!results.some(r => !r.feedback || !String(r.feedback).trim())) return;
+    requestedFeedbackBackfill.current = true;
+    regradeMissingFeedback(questionId)
+      .then(updated => {
+        if (updated?.length) {
+          setGradingResults(updated);
+          setSavedGradingResults(updated);
+        }
+      })
+      .catch(error => console.error('补生成 AI 点评失败:', error));
+  }, [gradingResults, savedGradingResults, questionId]);
 
   const displayGradingResults = gradingResults || savedGradingResults;
 

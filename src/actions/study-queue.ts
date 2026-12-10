@@ -193,10 +193,34 @@ export async function createStudyPractice(source: StudyPracticeSource, request: 
   const pool = [...new Set(sourceIds.filter(id => Number.isInteger(id) && id > 0 && id <= 2_147_483_647))];
   if (!pool.length) return { ok: false as const, message: '当前范围内没有可练习的单词。' };
   const counts = requestedStudyCounts(request, pool.length);
-  const chosen = await pickForStudy(userId, scope, pool, counts.n + counts.m, request.useSpacedRepetition !== false);
+  const required = counts.n + counts.m;
+  // 巩固练习（sourceQuestionId）时，pool 就是上一次练习涉及的单词；
+  // 不再按原单词本过滤，避免单词被移出单词本后这次练习被悄悄减题。
+  const chosen = await pickForStudy(
+    userId,
+    scope,
+    pool,
+    required,
+    request.useSpacedRepetition !== false,
+    source.sourceQuestionId ? { wordbookFilterIds: null } : undefined,
+  );
   const { wordIds, studyQueue } = chosen;
   if (!wordIds.length) return { ok: false as const, message: '队列为空，当前没有到期词或新词。' };
+  // 绝不静默减少题目数量：用户指定了 9 道题 + 1 个干扰词，就不能只出 8 道。
+  // 如果可用单词确实不够，明确告诉用户，而不是把 n/m 悄悄改小。
+  if (wordIds.length < required) {
+    return {
+      ok: false as const,
+      message: `当前只有 ${wordIds.length} 个可用单词，无法生成 ${counts.n} 道题 + ${counts.m} 个干扰词（共需 ${required} 个）。请减少题目数量，或补充单词后再试。`,
+    };
+  }
   const { options, actual } = fitStudyQuestion(request, counts, wordIds.length);
+  if (actual.n !== counts.n || actual.m !== counts.m) {
+    return {
+      ok: false as const,
+      message: `题目数量未能按设定生成（要求 ${counts.n} 道题 + ${counts.m} 个干扰词，可用单词 ${wordIds.length} 个）。请调整数量后重试。`,
+    };
+  }
   const relatedWordEntries = options.includeRelatedWords ? await getRelatedEntries(wordIds) : [];
   if (options.type === 'word-card') {
     const { id } = await createWordCardQuestion(wordIds, relatedWordEntries, {
