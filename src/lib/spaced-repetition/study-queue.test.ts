@@ -135,6 +135,56 @@ describe('pickStudyWords', () => {
     assert.ok(ids.every(id => id <= 4), `应只补到期词，实际 ${ids.join(',')}`);
   });
 
+  it('到期词不足本题数量时用未到期词补足，不因「没到期」少出题', () => {
+    // 40 个词里只有 3 个到期，用户要 10 张卡片：剩余 7 个从未到期词里补，
+    // 而不是只出 3 张（单词本里明明有 40 个词）。
+    const candidates: StudyCandidate[] = [
+      ...Array.from({ length: 3 }, (_, i) => ({
+        id: i + 1, review: { lastReviewedAt: new Date(NOW.getTime() - 9 * DAY_MS), interval: 3 },
+      })),
+      ...Array.from({ length: 37 }, (_, i) => ({
+        id: i + 4, review: { lastReviewedAt: new Date(NOW.getTime() - 1 * DAY_MS), interval: 30 },
+      })),
+    ];
+    const result = pickStudyWords({
+      queue: [], pool: candidates, count: 10,
+      settings: { ...DEFAULT_STUDY_QUEUE_SETTINGS, k: 2 }, useForgettingCurve: true,
+      now: NOW, makeToken, random: seeded(13),
+    });
+    assert.equal(result.selected.length, 10);
+    const ids = result.selected.map(entry => entry.wordId);
+    assert.deepEqual(ids.filter(id => id <= 3).sort((a, b) => a - b), [1, 2, 3], `到期词应全部入选，实际 ${ids.join(',')}`);
+    assert.equal(new Set(ids).size, 10);
+  });
+
+  it('未到期词补足时按「越接近到期越优先」排序', () => {
+    const candidates: StudyCandidate[] = [
+      ...Array.from({ length: 2 }, (_, i) => ({
+        id: i + 1, review: { lastReviewedAt: new Date(NOW.getTime() - 9 * DAY_MS), interval: 3 },
+      })),
+      { id: 10, review: { lastReviewedAt: new Date(NOW.getTime() - 20 * DAY_MS), interval: 30 } },
+      { id: 11, review: { lastReviewedAt: new Date(NOW.getTime() - 5 * DAY_MS), interval: 30 } },
+      { id: 12, review: { lastReviewedAt: new Date(NOW.getTime() - 1 * DAY_MS), interval: 30 } },
+    ];
+    const result = pickStudyWords({
+      queue: [], pool: candidates, count: 4,
+      settings: { ...DEFAULT_STUDY_QUEUE_SETTINGS, k: 1 }, useForgettingCurve: true,
+      now: NOW, makeToken, random: seeded(17),
+    });
+    assert.equal(result.window.length, 4);
+    assert.deepEqual(result.window.map(entry => entry.wordId).sort((a, b) => a - b), [1, 2, 10, 11]);
+  });
+
+  it('池子本身不够时补到池底，不重复也不凭空造词', () => {
+    const result = pickStudyWords({
+      queue: [], pool: pool(6), count: 20,
+      settings: { ...DEFAULT_STUDY_QUEUE_SETTINGS, k: 2 }, useForgettingCurve: true,
+      now: NOW, makeToken, random: seeded(19),
+    });
+    assert.equal(result.selected.length, 6);
+    assert.equal(new Set(result.selected.map(entry => entry.wordId)).size, 6);
+  });
+
   it('关闭遗忘曲线时任何词都可能被补入', () => {
     const result = pickStudyWords({
       queue: [], pool: pool(200), count: 10,

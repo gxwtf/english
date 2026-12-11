@@ -102,6 +102,25 @@ export function pickStudyWords(input: {
       eligibleQueue.push(entry);
     }
   }
+  // 「不到期不复习」只是优先级，不是硬上限：到期词和新词凑不够本题要求的数量时，
+  // 从池子里剩下的词中补足（越接近到期越优先），避免「单词本有 90 个词，
+  // 但只有 32 个到期」时直接报错、一张卡片都出不来。
+  if (eligibleQueue.length < count) {
+    const queued = new Set(eligibleQueue.map(entry => entry.wordId));
+    const avoid = new Set(input.avoidWordIds);
+    const rest = [...pool.values()].filter(word => !queued.has(word.id));
+    const urgency = (word: StudyCandidate) =>
+      word.review?.lastReviewedAt ? elapsedRatio(word.review, now) : Number.POSITIVE_INFINITY;
+    const ordered = [
+      ...rest.filter(word => !avoid.has(word.id)),
+      ...rest.filter(word => avoid.has(word.id)),
+    ].sort((a, b) => urgency(b) - urgency(a));
+    for (const word of ordered.slice(0, count - eligibleQueue.length)) {
+      const entry = { wordId: word.id, token: makeToken(), err: settings.err0, everWrong: false };
+      queue.push(entry);
+      eligibleQueue.push(entry);
+    }
+  }
   const window = eligibleQueue.slice(0, windowSize);
   return { queue, window, selected: sampleStudyWords(window, count, random) };
 }
