@@ -186,7 +186,7 @@ from-brand-crimson to-brand-deep-red + text-white → 保留；暗色由 L1 变�
 - [ ] 组件层：L2 配对补齐（`pnpm check:colors` 清零）
 - [ ] Navbar / 设置页接开关
 - [ ] `scripts/check-colors.mjs` + `scripts/e2e/theme.mjs` + `package.json` 脚本
-- [ ] 构建 → 预览端口截图验收 → `scripts/project.sh deploy <name>` → 线上截图复验
+- [ ] 构建 → 预览端口截图验收 → `~/gxdeploy/scripts/project.sh deploy <name>` → 线上截图复验
 
 ## 7.1 实现中的取舍（2026-11-22 落地实测）
 
