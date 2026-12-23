@@ -15,6 +15,7 @@
 - 下载 [词典](https://github.com/skywind3000/ECDICT/blob/master/ecdict.csv) 文件并保存到 `./src/dict` 目录下。
 - 根据 `.env.example` 配置本地环境，使用开发用数据库和密钥。
 - 拍照识词设 `PHOTO_WORD_OCR_V2=1`。已有本机服务时配置 `OCR_SERVICE_URL=http://127.0.0.1:39821`。若希望首次识别时由 Web 启动本地 CPU 进程，请留空服务地址并安装依赖。
+- 同一本机服务还提供 `POST /text`（整页印刷文字识别，按阅读顺序返回文本，支持双栏），供广学背多分导入图片时复用。
 
 ```bash
 cd paddleocr-service
@@ -107,4 +108,3 @@ gxdeploy smoke gxenglish
 
 本项目前端应用使用 **广学统一认证系统**（`account.gxwtf.cn`）SSO + iron-session 加密 Cookie 进行身份认证。
 作文积累 API 迁出后，本项目不再提供对外的 Bearer API Key 接口。
-

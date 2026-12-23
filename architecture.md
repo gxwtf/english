@@ -45,6 +45,7 @@ The database schema is defined in `prisma/schema.prisma` and includes the follow
 
 ### OCR (Image Recognition)
 - Production sets `PHOTO_WORD_OCR_V2=1` and `OCR_SERVICE_URL=http://127.0.0.1:39821`. Web sends images and marking mode to `POST /v2`. The local endpoint returns word occurrences with confidence, source coordinates and phrase candidates.
+- The same loopback service exposes `POST /text` for printed full-page text (used by gxmemorize material imports). It rectifies the page, runs PP-OCRv5 over all lines and returns reading-ordered text, including two-column pages.
 - The OCR service corrects perspective and page curl, locates highlighter strokes and red marks, and rereads uncertain areas against the original image. Web looks up adjacent words in ECDICT and displays matching phrases in place of their component words.
 - `gxdeploy deploy gxenglish` switches both systemd services. The build includes `paddleocr-service/serve.py` and the OCR modules in `.next/ocr.pyz` so a rollback also restores the worker. The runtime and models are versioned separately. See the [deployment guide](https://dev.gxwtf.cn/#/gxenglish/deployment.md).
 - Local development without `OCR_SERVICE_URL` supports an on-demand Python process managed by `src/lib/ocr-service-manager.ts`. The legacy endpoint depends on Unlimited-OCR-2.

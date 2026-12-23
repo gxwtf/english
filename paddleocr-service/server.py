@@ -1367,7 +1367,9 @@ def handle_ocr_text():
         if not isinstance(data, dict) or not isinstance(data.get('image'), str):
             raise InvalidPhoto('缺少图片')
         return jsonify(recognize_text(base64.b64decode(data['image'], validate=True)))
-    except (InvalidPhoto, Base64Error) as error:
+    except Base64Error:
+        return jsonify({'status': 'error', 'error': '图片编码无效'}), 400
+    except InvalidPhoto as error:
         return jsonify({'status': 'error', 'error': str(error)}), 400
     except Exception:
         logging.exception('Page OCR failed')
