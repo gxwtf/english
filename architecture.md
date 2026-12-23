@@ -8,7 +8,7 @@ This project is a Next.js application (App Router) built with TypeScript. It int
 - **Language**: TypeScript
 - **Database**: PostgreSQL via Prisma ORM
 - **AI**: OpenAI API (via custom wrapper and queue)
-- **OCR**: Unlimited-OCR-2 (SGLang, OpenAI-compatible HTTP) + local OpenCV microservice
+- **OCR** uses PP-OCRv5, ONNX Runtime on CUDA and OpenCV in a supervised Python service.
 - **UI**: React, Tailwind CSS, Shadcn UI
 
 ## Database Schema (Prisma)
@@ -44,13 +44,10 @@ The database schema is defined in `prisma/schema.prisma` and includes the follow
 - It can optionally include "related words" (words not explicitly selected by the user but related to selected ones) to increase question variety.
 
 ### OCR (Image Recognition)
-- `src/lib/ocr.ts` communicates with a local Python microservice (`paddleocr-service/server.py`),
-  which performs perspective correction, highlighter/mark detection and line cropping, then calls
-  Unlimited-OCR-2 at `UNLIMITED_OCR_URL` (default `http://127.0.0.1:8014`) for text recognition.
-- `src/lib/ocr-service-manager.ts` manages the microservice lifecycle with **lazy loading**: the Python service is NOT started at app boot; it is spawned on the first recognition request, reused while active, recycled after `OCR_SERVICE_MAX_REQUESTS` requests, and killed after `OCR_SERVICE_IDLE_MS` idle to release memory.
-- It sends base64 encoded images and receives recognized words, bounding boxes, and confidence scores.
-- It specifically handles "highlighted" words in images.
-- If `OCR_SERVICE_URL` is set, the service is treated as external and lifecycle management is skipped.
+- Production sets `PHOTO_WORD_OCR_V2=1` and `OCR_SERVICE_URL=http://127.0.0.1:39821`. Web sends images and marking mode to `POST /v2`. The local endpoint returns word occurrences with confidence, source coordinates and phrase candidates.
+- The OCR service corrects perspective and page curl, locates highlighter strokes and red marks, and rereads uncertain areas against the original image. Web looks up adjacent words in ECDICT and displays matching phrases in place of their component words.
+- `gxdeploy deploy gxenglish` switches both systemd services. The build includes `paddleocr-service/serve.py` and the OCR modules in `.next/ocr.pyz` so a rollback also restores the worker. The runtime and models are versioned separately. See the [deployment guide](https://dev.gxwtf.cn/#/gxenglish/deployment.md).
+- Local development without `OCR_SERVICE_URL` supports an on-demand Python process managed by `src/lib/ocr-service-manager.ts`. The legacy endpoint depends on Unlimited-OCR-2.
 
 ## Directory Structure
 - `src/app`: Next.js App Router pages and API routes.

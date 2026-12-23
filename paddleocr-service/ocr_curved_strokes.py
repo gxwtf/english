@@ -441,6 +441,13 @@ def merge_curved_read(occurrences, polygon, text, confidence, votes, index):
     matches = []
     for item in occurrences:
         iou, containment = _overlap(polygon, item['polygon'])
+        # A single-letter fragment can sit entirely inside the left or right
+        # edge of a consistently read whole word and have negligible IoU.
+        if (item['decision'] == 'auto' and len(item['text']) == 1 and len(text) >= 4
+                and votes >= 3 and confidence >= .985 and containment >= .86 and .03 <= iou < .22
+                and cv.contourArea(np.float32(item['polygon'])) < .24 * cv.contourArea(np.float32(polygon))):
+            matches.append((item, iou, containment))
+            continue
         if iou < (0.075 if item['decision'] == 'confirm' else 0.12) or containment < 0.43:
             continue
         if item['decision'] != 'reject':
@@ -463,7 +470,9 @@ def merge_curved_read(occurrences, polygon, text, confidence, votes, index):
         else:
             if primary == alternate or primary == alternate.rstrip('-'):
                 return occurrences
-            cropped = ((len(alternate) > len(primary) and primary in alternate)
+            cropped = ((len(primary) == 1 and len(alternate) >= 4 and containment >= .86
+                        and .03 <= iou < .22 and votes >= 3 and confidence >= .985)
+                       or (len(alternate) > len(primary) and primary in alternate)
                        or _outside_prefix(item, polygon, text, confidence, votes))
             uncertain = iou < 0.56 or item['ocrConfidence'] < 0.94
             if votes < 3 or not (cropped or uncertain and _one_edit(primary, alternate)):

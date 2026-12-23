@@ -33,6 +33,8 @@ def _fluorescent_yellow(image):
 
 
 def _proposals(image, grayscale, marker, known, limit):
+    from ocr_marker_geometry import marker_color
+
     visible = np.zeros_like(marker)
     for polygon in known:
         cv.fillPoly(visible, [np.int32(np.rint(polygon))], 1)
@@ -56,6 +58,10 @@ def _proposals(image, grayscale, marker, known, limit):
         selected = (labels[box] == index) & (marker[box] != 0)
         available = selected & (visible[box] == 0)
         if available.sum() < .30 * selected.sum() or np.count_nonzero(available.mean(axis=0) >= .17) < 1.35 * body:
+            continue
+        # A loosely yellow printed table can survive the detector's low-light
+        # mask. A local recovery needs a true fluorescent core of its own.
+        if (marker_color(image[box])[available] == 1).mean() < .24:
             continue
         # Do not reread a broad brush margin with no unexplained printed ink.
         # Fill letter-sized holes in the paint before looking for dark glyphs.

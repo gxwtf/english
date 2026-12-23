@@ -11,6 +11,7 @@ const python = process.env.OCR_TEST_PYTHON ||
 const cases = [
   ['highlight', 'highlight', 'garden', 1440],
   ['mixed', 'pen', 'garden', 390],
+  ['circle', 'pen', 'garden', 390],
   ['control', 'highlight', '', 390],
   ['phrase', 'highlight', 'at home', 1440],
   ['large-file', 'highlight', 'garden', 390],

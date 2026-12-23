@@ -3,6 +3,7 @@ from base64 import b64encode
 from hashlib import sha256
 from pathlib import Path
 from subprocess import check_output
+from zipfile import ZipFile
 import sys
 import time
 
@@ -26,6 +27,9 @@ def sample(kind):
         for fraction in (.24, .53, .81):
             level = round(y - h * fraction)
             cv2.line(image, (x+3, level), (x+w-4, level+1), (83, 74, 204), 1, cv2.LINE_AA)
+    if kind == 'circle':
+        cv2.ellipse(image, (x+w//2, y-h//2), (w//2+8, h//2+17), 1, 0, 360,
+                    (82, 70, 209), 2, cv2.LINE_AA)
     if kind in ('large-file', 'large-scan'):
         size = (2900, 1320) if kind == 'large-file' else (8400, 3500)
         image = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
@@ -50,8 +54,14 @@ def check(session, url, bundle, pid):
             or health.get('revision') != sha256(bundle.read_bytes()).hexdigest()
             or health.get('pid') != pid):
         raise RuntimeError('OCR is not serving the expected CUDA process and release')
-    for kind in ('highlight', 'mixed', 'control', 'phrase'):
-        body = dict(image=b64encode(sample(kind)).decode('ascii'), markMode='mixed' if kind == 'mixed' else 'highlight')
+    cases = ['highlight', 'mixed', 'control', 'phrase']
+    # gxdeploy also runs the checkout's hook when serving a previous snapshot.
+    with ZipFile(bundle) as archive:
+        if 'ocr_pen_loops.py' in archive.namelist():
+            cases.append('circle')
+    for kind in cases:
+        mode = 'mixed' if kind in ('mixed', 'circle') else 'highlight'
+        body = dict(image=b64encode(sample(kind)).decode('ascii'), markMode=mode)
         response = session.post(url + '/v2', json=body, timeout=10)
         response.raise_for_status()
         result = response.json()

@@ -4,6 +4,7 @@ import cv2 as cv
 import numpy as np
 
 from ocr_curved_strokes import _overlap
+from ocr_marker_geometry import marker_color
 from ocr_precision_geometry import crosses_colored_page_edge
 
 
@@ -16,7 +17,57 @@ def _source_patch(lab, polygon, sample_word):
     return sample_word(lab, extent, output_height=120, interpolation=cv.INTER_LINEAR)
 
 
-def _artifact_reason(word, automatic, lab, sample_word):
+def _shared_pigment(image, polygon, automatic, word, sample_word):
+    """A short cross-row read can borrow all of its color from a real marked word."""
+    if len(word['text']) > 3:
+        return None
+    a, b, c, d = polygon
+    height, width = np.linalg.norm(d - a), np.linalg.norm(b - a)
+    if min(height, width) < 3:
+        return None
+    patch = sample_word(image, polygon, output_height=48, interpolation=cv.INTER_LINEAR)
+    if patch is None:
+        return None
+    marker = marker_color(patch) > 0
+    if not marker.any():
+        # A solid illustration can be read as one large capital. Require both
+        # almost featureless dark fill and an absence of bright marker color.
+        if len(word['text']) == 1 and word['ocrConfidence'] < .72 and height >= .055 * min(image.shape[:2]):
+            gray = patch.max(axis=2)
+            solid = (gray < 120) & (cv.dilate(gray, np.ones((3, 3), np.uint8))
+                                     - cv.erode(gray, np.ones((3, 3), np.uint8)) <= 12)
+            if solid.mean() > .14 and (solid.mean(axis=0) > .25).mean() > .20:
+                return 'solid-illustration'
+        return None
+    if marker.mean() > .27:
+        return None
+    rows, columns = patch.shape[:2]
+    matrix = cv.getPerspectiveTransform(polygon, np.float32(
+        [(0, 0), (columns - 1, 0), (columns - 1, rows - 1), (0, rows - 1)]))
+    for anchor, position in automatic:
+        if len(anchor['text']) < 3 or anchor['ocrConfidence'] < .92 or _overlap(polygon, position)[1] < .035:
+            continue
+        box = cv.minAreaRect(position)
+        body = min(box[1])
+        if body < 5:
+            continue
+        # Require a tilted, implausibly tall or side-on read. Do not absorb
+        # an ordinary adjacent marked short word on the same text baseline.
+        if height < 1.45 * body and width < 1.6 * body:
+            continue
+        margin = .20 * body
+        expanded = cv.boxPoints((box[0], tuple(edge + 2 * margin for edge in box[1]), box[2]))
+        covered = np.zeros_like(marker, np.uint8)
+        mapped = cv.perspectiveTransform(expanded[None], matrix)[0]
+        if not np.isfinite(mapped).all() or np.abs(mapped).max() > 10000:
+            continue
+        cv.fillConvexPoly(covered, np.int32(np.rint(mapped)), 1)
+        if (marker & (covered == 0)).sum() <= .08 * marker.sum():
+            return 'pigment-on-neighbor'
+    return None
+
+
+def _artifact_reason(word, automatic, lab, sample_word, image=None):
     polygon = np.asarray(word['polygon'], np.float32)
     if polygon.shape != (4, 2):
         return None
@@ -71,6 +122,8 @@ def _artifact_reason(word, automatic, lab, sample_word):
     if (letters >= 2 and width > 1.6 * letters * height and widest_overlap >= .55
             and (paint.mean(axis=0) >= .25).mean() < .38):
         return 'oversized-cross-row-read'
+    if image is not None:
+        return _shared_pigment(image, polygon, automatic, word, sample_word)
     return None
 
 
@@ -86,7 +139,7 @@ def suppress_confirm_artifacts(image, result, *, sample_word, lab=None):
                  if word['decision'] == 'auto' and word['ocrConfidence'] >= .88]
     rejected = {}
     for word in candidates:
-        reason = _artifact_reason(word, automatic, lab, sample_word)
+        reason = _artifact_reason(word, automatic, lab, sample_word, image)
         if reason:
             word.update(decision='reject', marked=False)
             rejected[word['id']] = reason

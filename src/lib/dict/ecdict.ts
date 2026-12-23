@@ -52,6 +52,12 @@ export class DictCsv {
         this.buildLemmaIndex();
     }
 
+    /** 保留照片中的排版。词典没有原写法时，用普通撇号匹配单词和词组。 */
+    private lookupKey(word: string): string {
+        const key = word.trim().toLowerCase();
+        return key.includes('’') && !this.dataMap.has(key) ? key.replaceAll('’', "'") : key;
+    }
+
     /**
      * 解析并加载 CSV 文件到内存
      */
@@ -113,7 +119,7 @@ export class DictCsv {
      * @param word 英文单词字符串
      */
     public query(word: string): DictionaryEntry | null {
-        const key = word.trim().toLowerCase();
+        const key = this.lookupKey(word);
         const row = this.dataMap.get(key);
 
         if (!row) return null;
@@ -129,7 +135,7 @@ export class DictCsv {
     }
 
     public getVerbBase(word: string): string | undefined {
-        const key = word.trim().toLowerCase();
+        const key = this.lookupKey(word);
         const exchange = this.dataMap.get(key)?.[this.COL_EXCHANGE]?.split('/');
         const base = exchange?.find(form => form.startsWith('0:'))?.slice(2).toLowerCase();
         if (!base || base === key || base.includes(' ')) return undefined;
@@ -151,7 +157,7 @@ export class DictCsv {
      * 而反查同时给出 `do` 与 `doe`，按 BNC/当代语料库词频取 `do` 才是对的。
      */
     public getLemma(word: string): LemmaInfo | undefined {
-        const key = word.trim().toLowerCase();
+        const key = this.lookupKey(word);
         if (!key || key.includes(' ')) return undefined;
         return this.lemmaIndex.get(key);
     }
@@ -238,7 +244,7 @@ export class DictCsv {
      * “某个词是另一个词的变形”一律用原形自己的 exchange 表反向校验，防止词典脏数据误判。
      */
     public getWordForms(word: string): WordForm[] {
-        const key = word.trim().toLowerCase();
+        const key = this.lookupKey(word);
         if (!key || key.includes(' ')) return [];
         const row = this.dataMap.get(key);
         if (!row) return [];

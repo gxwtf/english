@@ -1,9 +1,13 @@
 """Recover a printed word boundary where paint stops inside a joined read."""
 
 from dataclasses import replace
+import re
 
 import cv2 as cv
 import numpy as np
+
+
+_PRINTED_TOKEN = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 
 
 def _seam(gray, paint):
@@ -32,31 +36,41 @@ def _split_polygon(polygon, fraction):
     return np.float32([polygon[0], top, bottom, polygon[3]]), np.float32([top, polygon[1], polygon[2], bottom])
 
 
-def split_painted_words(gray, lab, mask, words, *, coverage, sample_word, engine, lock, punctuation):
+def split_painted_words(gray, lab, mask, words, *, coverage, sample_word, engine, lock, punctuation, image=None):
     """Split only when a real ink gap, a paint edge and two OCR reads agree."""
-    from rapidocr.ch_ppocr_rec.typings import TextRecInput
-
     proposals, crops = [], []
     paint = None
     for index, word in enumerate(words):
-        if not (6 <= len(word.text) <= 24 and word.text.isascii() and word.text.isalpha() and word.confidence >= .90):
+        if not (6 <= len(word.text) <= 24 and _PRINTED_TOKEN.fullmatch(word.text) and word.confidence >= .90):
             continue
         width, density = coverage(mask, word)
         if not (.25 <= width <= .74 and density >= .22):
             continue
-        if paint is None:
+        if image is None and paint is None:
             light, green_red, blue_yellow = cv.split(lab)
             paint = ((light >= 95) & (green_red <= 132) & (blue_yellow >= 145)).astype(np.uint8)
         ink = sample_word(gray, word.polygon, output_height=36, interpolation=cv.INTER_LINEAR)
-        color = sample_word(paint, word.polygon, output_height=36)
+        if image is None:
+            color = sample_word(paint, word.polygon, output_height=36)
+        else:
+            from ocr_marker_geometry import marker_color
+
+            sample = sample_word(image, word.polygon, output_height=36, interpolation=cv.INTER_LINEAR)
+            color = None if sample is None else marker_color(sample) > 0
         if ink is None or color is None:
             continue
         seam = _seam(ink, color)
         if seam is not None:
             proposals.append((index, seam / ink.shape[1]))
             crops.extend(cv.cvtColor(view, cv.COLOR_GRAY2BGR) for view in (ink[:, :seam], ink[:, seam:]))
+    apply_splits(words, proposals, crops, engine=engine, lock=lock, punctuation=punctuation)
+
+
+def apply_splits(words, proposals, crops, *, engine, lock, punctuation):
+    """Require both rereads to reconstruct every original character before splitting."""
     if not proposals:
         return
+    from rapidocr.ch_ppocr_rec.typings import TextRecInput
 
     with lock:
         decoded = engine().text_rec(TextRecInput(img=crops, return_word_box=False))
@@ -67,7 +81,7 @@ def split_painted_words(gray, lab, mask, words, *, coverage, sample_word, engine
         texts = [text.strip(punctuation) for text in decoded.txts[2 * number:2 * number + 2]]
         scores = decoded.scores[2 * number:2 * number + 2]
         if (len(texts) != 2 or len(scores) != 2 or min(scores) < .94
-                or any(len(text) < 2 or not text.isascii() or not text.isalpha() for text in texts)
+                or any(len(text) < 2 or not _PRINTED_TOKEN.fullmatch(text) for text in texts)
                 or ''.join(texts).casefold() != word.text.casefold()):
             continue
         boundary = len(texts[0])

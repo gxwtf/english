@@ -164,32 +164,41 @@ def painted_word_boxes(gray, lab, raw_mask, *, limit=12):
     return boxes
 
 
-def read_painted_word_boxes(engine, lock, gray, outlines, punctuation):
+def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_votes=2):
     """Require the same English word in independent tight and padded crops."""
     from rapidocr.ch_ppocr_rec.typings import TextRecInput
     from rapidocr.utils.process_img import get_rotate_crop_image
 
     if not outlines:
         return []
+    views = [(0., 0., 0.), (.13, .12, 0.), (.09, -.07, 0.)]
+    if min_votes >= 3:
+        # Include a little surrounding paper when the original crop cuts a serif.
+        views.append((.05, .075, .08))
     crops = []
     for outline in outlines:
         a, b, c, d = outline
         normal = (d - a + c - b) / 2
-        for top, bottom in ((0., 0.), (.13, .12), (.09, -.07)):
-            box = np.float32([a - top * normal, b - top * normal, c + bottom * normal, d + bottom * normal])
+        axis = (b - a + c - d) / 2
+        axis *= np.linalg.norm(normal) / max(1., np.linalg.norm(axis))
+        for top, bottom, side in views:
+            dx = side * axis
+            box = np.float32([a - top * normal - dx, b - top * normal + dx,
+                              c + bottom * normal + dx, d + bottom * normal - dx])
             crop = get_rotate_crop_image(gray, box)
             crops.append(cv.cvtColor(crop, cv.COLOR_GRAY2BGR))
     with lock:
         decoded = engine.text_rec(TextRecInput(img=crops, return_word_box=False))
     results = []
     for i, outline in enumerate(outlines):
-        texts = [text.strip(punctuation) for text in decoded.txts[3 * i:3 * i + 3]]
-        scores = decoded.scores[3 * i:3 * i + 3]
+        region = slice(len(views) * i, len(views) * (i + 1))
+        texts = [text.strip(punctuation) for text in decoded.txts[region]]
+        scores = decoded.scores[region]
         for text in dict.fromkeys(texts):
             if not re.fullmatch(r"[A-Za-z]{3,}(?:[-'][A-Za-z]+)*", text):
                 continue
             agreed = [float(score) for value, score in zip(texts, scores) if value == text and score >= .97]
-            if len(agreed) >= 2:
+            if len(agreed) >= min_votes:
                 results.append((text, min(agreed), outline))
     return results
 

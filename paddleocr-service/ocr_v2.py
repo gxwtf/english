@@ -193,6 +193,9 @@ def _paper_tiles(lab, tile_size):
     return samples
 
 
+_CHROMA_SQUARES = np.minimum((np.arange(256, dtype=np.int32) - 128) ** 2, 255).astype(np.uint8)
+
+
 def _color_mask(image, *, lab=None, tiles=None):
     if lab is None:
         lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
@@ -200,33 +203,39 @@ def _color_mask(image, *, lab=None, tiles=None):
         tiles = _paper_tiles(lab, 160)
     dark, light = np.quantile(tiles.reshape(-1, 3), (0.15, 0.75), axis=0)
     uneven = dark[0] < 155 and light[0] - dark[0] >= 60
-    observed = lab[:, :, 1:].astype(np.float32)
     height, width = lab.shape[:2]
     if uneven:
-        local = cv2.resize(_paper_tiles(lab, 96), (width, height), interpolation=cv2.INTER_LINEAR)
-        chroma = observed - local[:, :, 1:]
+        paper = _paper_tiles(lab, 96)
     else:
         paper = tiles[:, :, 1:]
         page = np.median(paper.reshape(-1, 2), axis=0)
         paper = np.clip(paper, page - 5, page + 5)
-        chroma = observed - cv2.resize(paper, (width, height), interpolation=cv2.INTER_LINEAR)
-    # Light, chromatic paper is the evidence. Colored glyph edges are removed
-    # by the median filter, leaving the colored field between dark glyphs.
-    distance = cv2.magnitude(chroma[:, :, 0], chroma[:, :, 1])
-    # A bright stroke can tint its own background estimate. In that case
-    # nearby white paper differs from the estimate but still has no dye.
-    absolute_chroma = cv2.magnitude(observed[:, :, 0] - 128, observed[:, :, 1] - 128)
-    soft = (distance >= 5.5) & (absolute_chroma >= 4) & (lab[:, :, 0] >= 95)
-    if uneven:
-        # Darker fluorescent dye can lower lightness on bright paper. Keep
-        # those pixels only when both absolute and local chroma are strong.
+    local = cv2.resize(paper, (width, height), interpolation=cv2.INTER_LINEAR)
+    soft = np.empty((height, width), np.uint8)
+    # Limit temporary arrays to a strip even on a 28 MP scan. Separate
+    # channels let OpenCV subtract the uint8 pixels directly into float32.
+    for top in range(0, height, 128):
+        rows = slice(top, top + 128)
+        luma, a, b = cv2.split(lab[rows])
+        channels = cv2.split(local[rows])
+        da = cv2.subtract(a, channels[-2], dtype=cv2.CV_32F)
+        db = cv2.subtract(b, channels[-1], dtype=cv2.CV_32F)
+        distance = cv2.magnitude(da, db)
+        if not uneven:
+            # Saturation at 255 preserves the comparison with 4 squared.
+            # Neutral pixels next to a tinted paper estimate are not paint.
+            squared = cv2.add(cv2.LUT(a, _CHROMA_SQUARES), cv2.LUT(b, _CHROMA_SQUARES))
+            soft[rows] = (distance >= 5.5) & (squared >= 16) & (luma >= 95)
+            continue
+        absolute_a = cv2.subtract(a, 128, dtype=cv2.CV_32F)
+        absolute_b = cv2.subtract(b, 128, dtype=cv2.CV_32F)
+        absolute_chroma = cv2.magnitude(absolute_a, absolute_b)
         vivid = (distance >= 15) & (absolute_chroma >= 17)
-        paper_lightness = local[:, :, 0]
-        bright_enough = ((lab[:, :, 0] >= 0.82 * paper_lightness)
-                         | (vivid & (paper_lightness >= 230) & (lab[:, :, 0] >= 0.70 * paper_lightness)))
-        soft &= ((distance >= 8.5) & bright_enough
-                 & (np.sum(chroma * (observed - 128), axis=2) > 0))
-    return cv2.medianBlur(soft.astype(np.uint8), 3), uneven
+        background = channels[0]
+        bright = (luma >= .82 * background) | (vivid & (background >= 230) & (luma >= .70 * background))
+        soft[rows] = ((distance >= 8.5) & (absolute_chroma >= 4) & (luma >= 95) & bright
+                      & (da * absolute_a + db * absolute_b > 0))
+    return cv2.medianBlur(soft, 3), uneven
 
 
 def _filter_variable_paper_cast(mask, lab):
@@ -256,22 +265,41 @@ def _line_height(polygon):
     return float((np.linalg.norm(polygon[3] - polygon[0]) + np.linalg.norm(polygon[2] - polygon[1])) / 2)
 
 
-def _local_highlight_evidence(lab, mask, line_height):
+_PAPER_WEIGHT = (np.arange(256, dtype=np.float32) / 255) ** 4
+
+
+class _PaperEstimate:
+    """Reuse downsampled page color for the layout and curved-line scales of one request."""
+
+    def __init__(self, lab):
+        height, width = lab.shape[:2]
+        self.scale = min(1.0, 1050 / max(height, width))
+        thumb = cv2.resize(lab, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA)
+        luma, a, b = cv2.split(thumb)
+        self.weights = cv2.LUT(luma, _PAPER_WEIGHT)
+        self.weighted = cv2.merge([cv2.multiply(channel, self.weights, dtype=cv2.CV_32F) for channel in (a, b)])
+        self.radius = None
+        self.small = None
+
+    def at(self, line_height, width, height):
+        radius = max(2, round(.22 * line_height * self.scale))
+        if self.radius != radius:
+            window = (3, 2 * radius + 1)
+            paper = cv2.blur(self.weighted, window)
+            paper /= np.maximum(cv2.blur(self.weights, window)[:, :, None], 1e-4)
+            self.small, self.radius = paper, radius
+        return cv2.resize(self.small, (width, height), interpolation=cv2.INTER_LINEAR)
+
+
+def _local_highlight_evidence(lab, mask, line_height, estimate=None):
     """Compare chroma with the paper immediately above and below a line."""
     height, width = mask.shape
-    scale = min(1.0, 1050 / max(height, width))
-    small = cv2.resize(lab, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA).astype(np.float32)
-    # Dark glyphs and pen marks contribute little to the paper estimate.
-    weights = (small[:, :, 0:1] / 255) ** 4
-    radius = max(2, round(0.22 * line_height * scale))
-    window = (3, 2 * radius + 1)
-    paper = cv2.blur(small[:, :, 1:] * weights, window)
-    paper /= np.maximum(cv2.blur(weights, window)[:, :, None], 1e-4)
+    estimate = estimate or _PaperEstimate(lab)
+    paper = estimate.at(line_height, width, height)
     offset = max(4, round(1.15 * line_height))
-    paper = cv2.resize(paper, (width, height), interpolation=cv2.INTER_LINEAR)
     distinct, strong = np.empty_like(mask), np.empty_like(mask)
-    for start in range(0, height, 256):
-        stop = min(start + 256, height)
+    for start in range(0, height, 96):
+        stop = min(start + 96, height)
         if start >= offset and stop + offset <= height:
             top = paper[start - offset:stop - offset]
             bottom = paper[start + offset:stop + offset]
@@ -279,14 +307,15 @@ def _local_highlight_evidence(lab, mask, line_height):
             rows = np.arange(start, stop)
             top = paper[np.maximum(rows - offset, 0)]
             bottom = paper[np.minimum(rows + offset, height - 1)]
-        section = lab[start:stop]
-        a, b = section[:, :, 1], section[:, :, 2]
-        ta, tb = a - top[:, :, 0], b - top[:, :, 1]
-        ba, bb = a - bottom[:, :, 0], b - bottom[:, :, 1]
-        distance = np.minimum(cv2.magnitude(ta, tb), cv2.magnitude(ba, bb))
+        light, a, b = cv2.split(lab[start:stop])
+        ta, tb = cv2.split(top)
+        ba, bb = cv2.split(bottom)
+        for channel, background in ((a, ta), (b, tb), (a, ba), (b, bb)):
+            cv2.subtract(channel, background, dst=background, dtype=cv2.CV_32F)
+        distance = cv2.min(cv2.magnitude(ta, tb), cv2.magnitude(ba, bb))
         same_direction = ta * ba + tb * bb > 0
         distinct[start:stop] = (distance >= 8) & same_direction
-        strong[start:stop] = (distance >= 17) & same_direction & (section[:, :, 0] >= 95)
+        strong[start:stop] = (distance >= 17) & same_direction & (light >= 95)
     return mask & cv2.medianBlur(distinct, 3), cv2.medianBlur(strong, 3)
 
 
@@ -910,7 +939,8 @@ def _text_gray(image):
     return cv2.max(cv2.max(blue, green), red)
 
 
-def _detect_words(image, mask, uneven=False, *, gray=None, lab=None, paper_tiles=None, red_possible=False):
+def _detect_words(image, mask, uneven=False, *, gray=None, lab=None, paper_tiles=None, red_possible=False,
+                  estimate=None):
     from rapidocr.ch_ppocr_rec.typings import TextRecInput
     from rapidocr.utils.process_img import get_rotate_crop_image
 
@@ -937,7 +967,7 @@ def _detect_words(image, mask, uneven=False, *, gray=None, lab=None, paper_tiles
         panel_filtered_mask = mask
         typical = float(np.median([_line_height(box) for box in boxes])) if boxes else max(10, min(mask.shape) / 53)
         if paper_tiles is not None and typical >= 5 and cv2.countNonZero(mask):
-            local_mask, strong = _local_highlight_evidence(lab, mask, typical)
+            local_mask, strong = _local_highlight_evidence(lab, mask, typical, estimate)
             dark, light = np.quantile(paper_tiles.reshape(-1, 3), (0.10, 0.90), axis=0)
             variable_paper = light[0] - dark[0] >= 26 and np.linalg.norm(light[1:] - dark[1:]) >= 11
             # The uneven-light mask already uses local paper color. Applying
@@ -1653,7 +1683,7 @@ def _highlight_phrases(mask, words, occurrences):
 
 
 def _recover_curved_occurrences(gray, lab, mask, occurrences, inverse, width, height, *, red_print=(),
-                                mixed=False):
+                                mixed=False, estimate=None):
     from ocr_curved_strokes import (
         _overlap, agreement, has_distorted_text, independent_bands, ink_outline, merge_curved_read,
         paint_bands, read_bands, read_clipped_prefix, read_left_clipped_word, replace_clipped_fragments,
@@ -1661,7 +1691,7 @@ def _recover_curved_occurrences(gray, lab, mask, occurrences, inverse, width, he
     )
 
     scale = max(12, min(mask.shape) / 60)
-    local, strong = _local_highlight_evidence(lab, mask, scale)
+    local, strong = _local_highlight_evidence(lab, mask, scale, estimate)
     bands = paint_bands(local, strong, scale)
     independent = independent_bands(mask, local, strong, scale)
     if not has_distorted_text(bands + independent):
@@ -1733,12 +1763,14 @@ def recognize(data, *, mark_mode='mixed'):
         result['stagesMs']['rectify'] = round((time.perf_counter() - revisiting) * 1000, 1)
     elif mark_mode == 'highlight':
         from ocr_local_highlight_rows import recover_local_highlight_rows
+        from ocr_marker_rows import recover_marker_rows
         from ocr_photo_rectification import merge_rectified_strips
         from ocr_pink_highlight_rows import recover_adjacent_pink_rows
 
         checking = time.perf_counter()
         width, height = result['width'], result['height']
-        for reader, start in ((recover_local_highlight_rows, 3000), (recover_adjacent_pink_rows, 4000)):
+        for reader, start, votes in ((recover_marker_rows, 5000, 3), (recover_local_highlight_rows, 3000, 2),
+                                     (recover_adjacent_pink_rows, 4000, 2)):
             proposals = reader(
                 image, result['words'], grayscale=_text_gray, engine=_engine, lock=_OCR_LOCK,
                 layout_boxes=_layout_boxes, sample_word=_sample_word, punctuation=_PUNCTUATION,
@@ -1747,23 +1779,30 @@ def recognize(data, *, mark_mode='mixed'):
                 continue
             result['words'] = merge_rectified_strips(
                 result['words'], proposals, lambda polygon: np.clip(polygon, 0, [width - 1, height - 1]).round(2).tolist(),
-                votes=2, start_index=start,
+                votes=votes, start_index=start,
             )
             if not any(word['decision'] == 'confirm' for word in result['words']):
                 result['status'] = 'ok'
         result['stagesMs']['localRows'] = round((time.perf_counter() - checking) * 1000, 1)
     if mark_mode == 'highlight':
         from ocr_confirm_artifacts import suppress_confirm_artifacts
+        from ocr_marker_geometry import suppress_line_tails
         from ocr_low_confidence import reread_source_clipped_words
         from ocr_photo_rectification import filter_source_edges
         from ocr_source_word_geometry import suppress_wide_brush_tails
 
         checking = time.perf_counter()
         filter_source_edges(image, result, sample_word=_sample_word, lab=source_lab)
+        suppress_line_tails(image, result, sample_word=_sample_word)
         suppress_wide_brush_tails(image, result, color_mask=_color_mask, sample_word=_sample_word, lab=source_lab)
         reread_source_clipped_words(image, result['words'], sample_word=_sample_word, engine=_engine, lock=_OCR_LOCK,
                                     punctuation=_PUNCTUATION)
         suppress_confirm_artifacts(image, result, sample_word=_sample_word, lab=source_lab)
+        if any(w['decision'] == 'auto' and len(w['text']) >= 6 for w in result['words']):
+            from ocr_tight_pairs import review_tight_pairs
+            from server import load_words
+
+            review_tight_pairs(image, result, load_words(), sample_word=_sample_word, engine=_engine, lock=_OCR_LOCK)
         ended = time.perf_counter()
         result['stagesMs']['sourceReview'] = round((ended - checking) * 1000, 1)
         result['latencyMs'] = round((ended - started) * 1000, 1)
@@ -1793,8 +1832,9 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         words, line_count = [], int(_has_print_detail(working))
     else:
         working_gray = _text_gray(working)
+        estimate = _PaperEstimate(lab) if color_pixels else None
         words, mask, line_count = _detect_words(working, mask, uneven, gray=working_gray, lab=lab,
-                                                paper_tiles=tiles, red_possible=read_red_pen)
+                                                paper_tiles=tiles, red_possible=read_red_pen, estimate=estimate)
         if not uneven and words and color_pixels >= 0.025 * mask.size:
             corrected = _filter_variable_paper_cast(mask, lab)
             cast_corrected = corrected is not mask
@@ -1823,20 +1863,31 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         from ocr_ruled_highlights import printed_rail_traces
 
         printed_rails = printed_rail_traces(working)
-    if words and (split_paint_edges or printed_rails):
+    if words and (split_paint_edges or printed_rails or recover_rows):
         from ocr_word_seams import split_painted_words
 
         split_painted_words(working_gray, lab, raw_mask, words, coverage=_coverage, sample_word=_sample_word,
-                            engine=_engine, lock=_OCR_LOCK, punctuation=_PUNCTUATION)
+                            engine=_engine, lock=_OCR_LOCK, punctuation=_PUNCTUATION,
+                            image=working if recover_rows else None)
+    loops = []
+    if read_red_pen and words:
+        from ocr_pen_loops import circled_words, pen_loops, split_circled_words, touches_rim
+
+        loops = pen_loops(working)
+        if loops:
+            split_circled_words(working_gray, words, loops, sample_word=_sample_word, engine=_engine,
+                                lock=_OCR_LOCK, punctuation=_PUNCTUATION)
     coverage = [_coverage(mask, word) for word in words]
     if words:
         _reread_words(working_gray, words, coverage)
+    circled = {}
     if read_red_pen and words:
         from ocr_pen_words import reread_pen_words
 
         for index in reread_pen_words(_engine(), _OCR_LOCK, working, working_gray, words, coverage,
                                      _sample_word, _ink_box, _PUNCTUATION):
             coverage[index] = _coverage(mask, words[index])
+        circled = circled_words(working, words, loops, sample_word=_sample_word)
     recognized = time.perf_counter()
 
     from ocr_pen_geometry import (
@@ -1868,15 +1919,23 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         if reversed_print or page_edge:
             decision = 'reject'
             excluded_ink.add(index)
-        pen_tracks = (read_red_pen and not reversed_print and decision != 'auto' and word.confidence >= .88
+        ring = index in circled and not reversed_print
+        pen_tracks = (read_red_pen and not reversed_print and not ring and (decision != 'auto' or density < .32)
+                      and word.confidence >= .88
                       and retained_pen(word, density) and red_stroke_evidence(working, word.polygon))
         strong_highlight = decision == 'auto' and covered >= .72 and density >= .32
         printed_word = False
-        if red_possible and (decision != 'reject' or pen_tracks):
+        if red_possible and (decision != 'reject' or pen_tracks or ring):
             printed_word = printed_red_word(working, word.polygon, strong_highlight=strong_highlight)
-            correction = single_red_correction(working, word.polygon, confirmed_tracks=pen_tracks)
+            correction = not ring and single_red_correction(working, word.polygon, confirmed_tracks=pen_tracks)
             if correction and strong_highlight:
                 correction = not has_yellow_highlight(working, word.polygon)
+                if correction and covered >= .80 and density >= .50:
+                    from ocr_marker_geometry import broad_marker
+
+                    patch = _sample_word(working, word.polygon, 48, cv2.INTER_LINEAR)
+                    if patch is not None and broad_marker(patch[8:40]):
+                        correction = False
                 if correction and recover_rows:
                     from ocr_ruled_highlights import printed_rail_traces, touches_printed_rail
 
@@ -1887,11 +1946,16 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
                 decision = 'reject'
                 excluded_ink.add(index)
                 pen_tracks = False
-        if pen_tracks:
+                ring = False
+        if ring or pen_tracks:
             decision = 'auto'
+        elif circled and decision == 'confirm' and density < .30 and touches_rim(word.polygon, circled):
+            decision = 'reject'
+            excluded_ink.add(index)
+        if pen_tracks:
             pen_words.add(index)
         clean_band = word.stroke_read and covered >= 0.75 and density >= 0.35
-        if decision != 'reject' and not clean_band and not pen_tracks and _is_line_spill(mask, working_gray, word):
+        if decision != 'reject' and not clean_band and not (pen_tracks or ring) and _is_line_spill(mask, working_gray, word):
             # A clipped local mask can shift the apparent stripe off the ink.
             # Preserve the read only when the original chroma and glyphs agree.
             raw_support = strong_highlight and raw_mask is not mask and has_yellow_highlight(working, word.polygon)
@@ -1941,7 +2005,7 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
             red_print.append(occurrence)
 
     for index, (word, occurrence) in enumerate(zip(words, occurrences)):
-        if _is_brush_tail(mask, words, occurrences, index):
+        if index not in circled and _is_brush_tail(mask, words, occurrences, index):
             occurrence['decision'] = 'reject'
             occurrence['marked'] = False
 
@@ -1972,7 +2036,7 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
     phrases = _highlight_phrases(mask, words, occurrences)
     if working_gray is not None and cv2.countNonZero(mask):
         updated = _recover_curved_occurrences(working_gray, lab, mask, occurrences, inverse, width, height,
-                                              red_print=red_print, mixed=mark_mode == 'mixed')
+                                              red_print=red_print, mixed=mark_mode == 'mixed', estimate=estimate)
         if recover_rows and red_possible:
             from ocr_photo_rectification import merge_rectified_strips
             from ocr_ruled_highlights import recover_ruled_highlights, suppress_ruled_artifacts

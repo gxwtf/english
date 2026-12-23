@@ -39,6 +39,34 @@ def crosses_colored_page_edge(lab, polygon, *, sample_word):
     return .15 <= dark <= .85
 
 
+def _body_above_rule(image, polygon, sample_word):
+    """Recenter a row when a colored baseline displaced the OCR box downwards."""
+    a, b, c, d = polygon
+    down = (d-a+c-b) / 2
+    expanded = np.float32([a-.60*down, b-.60*down, c+.60*down, d+.60*down])
+    patch = sample_word(image, expanded, 88, cv.INTER_LINEAR)
+    if patch is None:
+        return None
+    blue, green, red = cv.split(patch)
+    rule = (cv.subtract(red, green) >= 18) & (cv.subtract(red, blue) >= 17)
+    rails = np.flatnonzero(rule.mean(axis=1) >= .72)
+    if not 2 <= len(rails) <= 9 or not 49 <= rails[0] <= 62 or np.ptp(rails) > 9:
+        return None
+    field = patch[:rails[0]-2].max(axis=2)
+    _, ink = cv.threshold(field, 0, 1, cv.THRESH_BINARY_INV | cv.THRESH_OTSU)
+    _, _, stats, _ = cv.connectedComponentsWithStats(ink)
+    x, y, w, h, area = stats[1:].T
+    valid = ((y+h >= rails[0]-12) & (h >= 13) & (h <= 47) & (area >= .09*w*h)
+             & (w <= .55*field.shape[1]))
+    if valid.sum() < 3 or np.ptp((x+.5*w)[valid]) < .55*field.shape[1]:
+        return None
+    first, stop = y[valid].min(), (y+h)[valid].max()
+    if first < 2 or first > 19 or not 25 <= stop-first <= 48:
+        return None
+    top, bottom = np.float32([first-1, stop+1]) * (2.2/87) - .60
+    return np.float32([a+top*down, b+top*down, b+bottom*down, a+bottom*down])
+
+
 def refine_printed_word(image, mask, polygon, *, sample_word):
     polygon = np.asarray(polygon, np.float32)
     if polygon.shape != (4, 2):
@@ -67,6 +95,10 @@ def refine_printed_word(image, mask, polygon, *, sample_word):
     blue, green, red = cv.split(patch.astype(np.int16))
     red_strength = red - green
     colored_rule = (red_strength >= 19) & (red - blue >= 21) & (2 * red_strength >= red - blue)
+    if (colored_rule[37:58].mean(axis=1) >= .72).sum() >= 2 and paint.mean() >= .39:
+        aligned = _body_above_rule(image, polygon, sample_word)
+        if aligned is not None:
+            return aligned
     ink[colored_rule] = 0
     # The rule can be dark or touch a descender. Clear its horizontal core
     # before measuring the separate glyphs in the oriented word patch.
@@ -113,6 +145,13 @@ def refine_printed_word(image, mask, polygon, *, sample_word):
         return polygon
     first = body[:, cv.CC_STAT_TOP].min()
     last = (body[:, cv.CC_STAT_TOP] + body[:, cv.CC_STAT_HEIGHT]).max()
+    # A tall, narrow letter can exceed the component height limit for voting
+    # on the text row. Do not cut it in half when its stem crosses the row.
+    if columns >= 3 * 50 and paint.mean() >= .48:
+        tall = ((h > 47) & (w < .24 * columns) & (y <= first + 2) & (y+h >= last - 2)
+                & (mass >= .08*w*h) & (x+w >= left) & (x <= right))
+        if tall.any():
+            first, last = min(first, y[tall].min()), max(last, (y+h)[tall].max())
     # Dots can be detached from the body of i/j. Keep close components
     # aligned horizontally with the accepted glyphs.
     dots = (mass >= 4) & (h <= 7) & (w <= max(3, .14 * columns))

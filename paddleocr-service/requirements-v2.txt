@@ -1,0 +1,5 @@
+# Local CPU worker. Use requirements-cuda.txt in a separate venv on the server.
+-r requirements.txt
+Pillow>=10
+rapidocr==3.8.1
+onnxruntime==1.23.2

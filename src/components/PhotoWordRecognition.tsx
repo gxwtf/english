@@ -391,7 +391,7 @@ export const PhotoWordRecognition = ({
                     <select id="photo-mark-mode" className="rounded-md border bg-background px-2 py-1" value={markMode}
                       onChange={event => setMarkMode(event.target.value === 'pen' ? 'pen' : 'highlight')}>
                       <option value="highlight">荧光笔</option>
-                      <option value="pen">荧光笔和红笔多划线</option>
+                      <option value="pen">荧光笔、红圈和红笔多划线</option>
                     </select>
                   </label>
                   <Button asChild size="sm" variant="outline">

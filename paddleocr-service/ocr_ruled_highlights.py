@@ -253,6 +253,10 @@ def _has_broad_color_in_word(image, word, polygon, sample_word):
     patch = sample_word(image, polygon, output_height=48, interpolation=cv.INTER_LINEAR)
     if patch is None:
         return False
+    from ocr_marker_geometry import broad_marker
+
+    if broad_marker(patch[8:40]):
+        return True
     hue, saturation, value = cv.split(cv.cvtColor(patch[8:40], cv.COLOR_BGR2HSV))
     colored = (saturation >= 110) & (value >= 125)
     if (colored.mean() < .40 or (colored.mean(axis=0) >= .30).mean() < .55

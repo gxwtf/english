@@ -68,9 +68,42 @@ def red_stroke_evidence(image, polygon):
     shaded &= pen
     core = shaded & (excess >= 6).astype(np.uint8)
     evidence = multiple_red_strokes(pen, ink, points, shaded=shaded, core=core)
-    if evidence and _continues_as_printed_rule(image, polygon):
+    if evidence and (_single_ridge(crop, points, excess) or _continues_as_printed_rule(image, polygon)):
         return None
     return evidence
+
+
+def _single_ridge(crop, points, excess):
+    """Reject two fits to one red line when the source has only one intensity peak."""
+    b, _, r = cv.split(crop)
+    strength = cv.min(excess, cv.add(cv.subtract(r, b), 4))
+    patch, _, height, pad = _rectify(strength, strength, points, intensities=True)
+    columns = np.arange(patch.shape[1])
+    dominant = patch.argmax(axis=0)
+    strongest = patch[dominant, columns]
+    # Do not veto sparse or very faint marks on the basis of JPEG chroma alone.
+    if np.mean(strongest >= 9) < .65 or np.mean(strongest >= 23) < .30:
+        return False
+    rows = np.arange(len(patch))[:, None]
+    distance = np.abs(rows - dominant)
+    # A tight x-height crop can put the upper stroke at the padded edge.
+    # Accept a more distant peak only when the other is inside the word.
+    inside = (rows >= pad) & (rows < pad + height)
+    main_inside = (dominant >= pad) & (dominant < pad + height)
+    near_edge = (inside ^ main_inside) & (patch >= 12) & (strongest >= 18)
+    secondary = (distance >= max(4, .16 * height)) & (
+        (distance <= .85 * height) | (near_edge & (distance <= 1.04 * height)))
+    secondary &= patch >= np.maximum(5, .18 * strongest)
+    peaks = cv.dilate(patch, np.ones((max(3, round(.13 * height)), 1), np.uint8))
+    y, x = np.nonzero(secondary & (patch == peaks))
+    if x.size == 0:
+        return True
+    # Measure the valley at the same horizontal coordinate. Separate fragments
+    # of a single wavy underline cannot vote for one another across the word.
+    middle = np.rint((dominant[x] + y) / 2).astype(int)
+    valley = np.minimum.reduce([patch[middle + step, x] for step in (-1, 0, 1)])
+    support = np.unique(x[valley <= .63 * patch[y, x]]).size
+    return support < .16 * len(columns)
 
 
 def has_yellow_highlight(image, polygon):
@@ -216,7 +249,7 @@ def printed_red_word(image, polygon, *, strong_highlight=False):
     return True
 
 
-def _rectify(mask, ink, polygon, *, min_aspect=1.3):
+def _rectify(mask, ink, polygon, *, min_aspect=1.3, intensities=False):
     a, b, c, d = np.float32(polygon)
     vertical = (c - b + d - a) / 2
     height = float(np.linalg.norm(vertical))
@@ -229,6 +262,8 @@ def _rectify(mask, ink, polygon, *, min_aspect=1.3):
     source = np.float32([a - .21 * vertical, b - .21 * vertical, c + .21 * vertical, d + .21 * vertical])
     transform = cv.getPerspectiveTransform(source, np.float32([[0, 0], [w - 1, 0], [w - 1, h + 2 * pad - 1],
                                                                   [0, h + 2 * pad - 1]]))
+    if intensities:
+        return cv.warpPerspective(mask, transform, (w, h + 2 * pad), flags=cv.INTER_LINEAR), None, h, pad
     pen = cv.warpPerspective(mask, transform, (w, h + 2 * pad), flags=cv.INTER_NEAREST)
     printed = cv.warpPerspective(ink, transform, (w, h + 2 * pad), flags=cv.INTER_NEAREST)
     return pen != 0, printed != 0, h, pad
@@ -481,7 +516,7 @@ def adjacent_red_strokes(image, polygon, anchor_polygon):
     scale = max(word_hi[1] - word_lo[1], anchor_hi[1] - anchor_lo[1])
     gap = max(word_lo[0], anchor_lo[0]) - min(word_hi[0], anchor_hi[0])
     offset = abs((word_lo[1] + word_hi[1] - anchor_lo[1] - anchor_hi[1]) / 2)
-    if scale < 5 or not -.13 * scale <= gap <= .62 * scale or offset > .40 * scale:
+    if scale < 5 or not -.13 * scale <= gap <= 1.00 * scale or offset > .40 * scale:
         return False
     x0, y0 = np.minimum(word_lo, anchor_lo)
     x1, y1 = np.maximum(word_hi, anchor_hi)
@@ -504,6 +539,7 @@ def adjacent_red_strokes(image, polygon, anchor_polygon):
 
     weak_x = columns(word_lo[0], word_hi[0])
     anchor_x = columns(anchor_lo[0], anchor_hi[0])
+    bridge = columns(min(word_hi[0], anchor_hi[0]), max(word_lo[0], anchor_lo[0]))
     body = printed[pad:pad + height, weak_x]
     if body.mean() < .075 or body.any(axis=0).mean() < .32:
         return False
@@ -513,8 +549,34 @@ def adjacent_red_strokes(image, polygon, anchor_polygon):
         pixels = _at_rows(pen, x, y, max(1, round(.04 * height))) & (y >= 0) & (y < pen.shape[0])
         return float(pixels.mean())
 
-    for a, b in combinations(_tracks(pen, height), 2):
-        if _separated(pen, height, a, b) and all(support(track, weak_x) >= .22 and support(track, anchor_x) >= .30
-                                                for track in (a, b)):
+    tracks = _tracks(pen, height)
+    for a, b in combinations(tracks, 2):
+        if (_separated(pen, height, a, b)
+                and all(support(track, weak_x) >= .22 and support(track, anchor_x) >= .30 for track in (a, b))
+                and (gap <= .62 * scale or max(support(t, bridge) for t in (a, b)) >= .65)):
             return not _continues_as_printed_rule(image, polygon)
+    if (gap >= .14 * scale and len(bridge) >= 3 and tracks
+            and _faint_continuation(crop, points, weak_x, anchor_x, bridge)):
+        return not _continues_as_printed_rule(image, polygon)
+    return False
+
+
+def _faint_continuation(crop, points, weak, anchor, bridge):
+    """Look for two source ridges shared by both words and by the space in between."""
+    b, _, r = cv.split(crop)
+    excess = _color_evidence(crop)[3]
+    strength = cv.min(excess, cv.add(cv.subtract(r, b), 4))
+    sample, _, height, pad = _rectify(strength, strength, points, intensities=True)
+    profiles = [(sample[:, x] >= 5).mean(axis=1) for x in (weak, anchor, bridge)]
+    first, second, between = profiles
+    primary = np.flatnonzero((first >= .55) & (second >= .65) & (between >= .65))
+    secondary = np.flatnonzero((first >= .18) & (second >= .25) & (between >= .14))
+    for i in primary:
+        for j in secondary:
+            if not .25 * height <= abs(i - j) <= .74 * height:
+                continue
+            if not pad + .2 * height <= j <= pad + .80 * height:
+                continue
+            if max(p[(i + j) // 2] for p in profiles) < .10:
+                return True
     return False

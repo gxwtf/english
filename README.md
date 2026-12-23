@@ -13,24 +13,37 @@
 
 - 拉取项目。
 - 下载 [词典](https://github.com/skywind3000/ECDICT/blob/master/ecdict.csv) 文件并保存到 `./src/dict` 目录下。
-- 从服务器上拷贝一份 .env 文件到本地。
-- 配置拍照识词 OCR 服务（本地微服务，识别后端为常驻的 Unlimited-OCR-2）：
+- 根据 `.env.example` 配置本地环境，使用开发用数据库和密钥。
+- 拍照识词设 `PHOTO_WORD_OCR_V2=1`。已有本机服务时配置 `OCR_SERVICE_URL=http://127.0.0.1:39821`。若希望首次识别时由 Web 启动本地 CPU 进程，请留空服务地址并安装依赖。
 
 ```bash
-cd paddleocr-service && ./setup.sh
+cd paddleocr-service
+python3 -m venv --copies venv
+venv/bin/python -m pip install -r requirements-v2.txt
+cd ..
 ```
 
-> 文字识别由服务器上的 Unlimited-OCR-2 完成（SGLang，默认 `http://127.0.0.1:8014`，
-> 可用 `UNLIMITED_OCR_URL` 覆盖）。本地 Python 服务只做 OpenCV 透视/高亮检测与行切片，
-> 采用**按需启动**：应用（`pnpm dev` / `pnpm start`）启动时不会拉起，首次「拍照识别」
-> 时自动启动，闲置一段时间后自动退出。首次识别通常 1~3 秒。
+本地进程使用 `OCR_V2_DET_MODEL`、`OCR_V2_REC_MODEL` 和 `OCR_V2_LATIN_REC_MODEL` 指定 PP-OCRv5 的检测、英文和拉丁字母 ONNX 模型，详见[开发环境](https://dev.gxwtf.cn/#/gxenglish/setup.md)。
 
-- 构建并启动服务：
+- 使用 `pnpm dev` 开发。仅在本地验证生产构建时运行下列命令。
 
 ```bash
 pnpm build && pnpm start
 ```
 
+## 服务器发布与回滚
+
+生产使用统一部署器。清单项目 `gxenglish` 同时管理 Web 和常驻的 `gxenglish-ocr.service`。每次构建把 Python 入口及 OCR 模块打包到 `.next/ocr.pyz`，两个服务随同一份快照切换。模型和独立的 CUDA 环境在 `~/gxenglish-ocr-runtime/current`。
+
+```bash
+gxdeploy log | tail -3
+gxdeploy build gxenglish
+gxdeploy deploy gxenglish
+gxdeploy list | grep gxenglish
+gxdeploy smoke gxenglish
+```
+
+发布前请确认最近 30 分钟内没有其他项目部署。发布和回滚会运行识别冒烟，单独的 `smoke` 只检查网页。仅在上一个可用快照包含 OCR 包时使用 `gxdeploy rollback gxenglish`。安装步骤与环境配置见[部署文档](https://dev.gxwtf.cn/#/gxenglish/deployment.md)。
 
 ## 接口说明
 
