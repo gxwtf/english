@@ -21,13 +21,13 @@ interface PhotoOcrV2Result {
   latencyMs: number;
 }
 
-export async function recognizePhotoV2(image: string): Promise<PhotoOcrV2Result> {
+export async function recognizePhotoV2(image: string, markMode: 'highlight' | 'mixed' = 'highlight'): Promise<PhotoOcrV2Result> {
   const ocrUrl = await ensureOcrServiceReady();
   try {
     const response = await fetch(`${ocrUrl.replace(/\/$/, '')}/v2`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image, markMode: 'highlight' }),
+      body: JSON.stringify({ image, markMode }),
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 400 || response.status === 413) {

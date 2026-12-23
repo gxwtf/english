@@ -26,6 +26,7 @@ import sys
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -805,7 +806,7 @@ def _clean_page_text(page):
     return _collapse_repeats(' '.join(parts).strip())
 
 
-def _ocr_blocks(img):
+def _ocr_blocks(img, *, read_timeout=None):
     """识别一张局部切片，返回 [{'text': str, 'bbox': {...}}]（bbox 为切片内像素坐标）。
 
     实测多图（<PAGE><image> 重复）在 base 模式下会漏页/串页，因此每张切片单独请求。
@@ -836,7 +837,7 @@ def _ocr_blocks(img):
         f'{OCR_URL}/v1/chat/completions',
         headers={'Content-Type': 'application/json'},
         data=json.dumps(payload),
-        timeout=(10, OCR_TIMEOUT),
+        timeout=(10, OCR_TIMEOUT) if read_timeout is None else (0.4, read_timeout),
         stream=True,
     )
     resp.raise_for_status()
@@ -899,6 +900,7 @@ def _ocr_blocks(img):
 # ===== ECDict 词表（与前端 src/lib/dict 同一份，用于校验收词） =====
 
 _WORDS = None
+_WORDS_LOCK = Lock()
 _EDITS_ALPHA = 'abcdefghijklmnopqrstuvwxyz'
 
 
@@ -937,20 +939,21 @@ def _quality(collins, oxford, tag, bnc, frq):
 
 
 def load_words():
-    """懒加载 ECDict 词表（40 万词，约 0.6s / 50MB），返回 ``{词: 常用度分}``。
-
-    前端 ``queryWord`` 查的就是这份词典、查不到的词会被丢掉，所以识别阶段
-    用同一份词表校验最合适：既能救回 ``fangible→tangible``、``nêwfound``
-    这类被笔迹压住的误读，也不会把界面上查不到释义的垃圾词递给用户。
-    """
+    """Lazy-load the ECDICT surface forms and their legacy frequency scores."""
     global _WORDS
-    if _WORDS is not None:
-        return _WORDS
-    _WORDS = {}
+    if _WORDS is None:
+        with _WORDS_LOCK:
+            if _WORDS is None:
+                _WORDS = _read_words()
+    return _WORDS
+
+
+def _read_words():
+    words = {}
     path = next(iter(_ecdict_candidates()), None)
     if not path:
         logging.warning('未找到 ECDict 词表，跳过单词校验（可用 ECDICT_PATH 指定）')
-        return _WORDS
+        return words
     t0 = time.time()
     try:
         with open(path, encoding='utf-8', newline='') as f:
@@ -966,12 +969,12 @@ def load_words():
                 def col(i, _row=row):
                     return _row[i] if i < len(_row) else ''
 
-                _WORDS[w] = _quality(col(5), col(6), col(7), col(8), col(9))
+                words[w] = _quality(col(5), col(6), col(7), col(8), col(9))
     except OSError as exc:
         logging.warning('读取 ECDict 失败：%s', exc)
-        return _WORDS
-    logging.info('[dict] %d words <- %s (%.2fs)', len(_WORDS), path, time.time() - t0)
-    return _WORDS
+        return words
+    logging.info('[dict] %d words <- %s (%.2fs)', len(words), path, time.time() - t0)
+    return words
 
 
 def _deaccent(text):
@@ -1219,7 +1222,10 @@ def ocr_and_detect(image_bytes):
 
     # 1. 透视矫正
     t0 = time.time()
-    warped_img, _ = auto_transform(img)
+    resized_height, resized_width = img.shape[:2]
+    warped_img, matrix = auto_transform(img)
+    inverse = np.linalg.inv(matrix) if matrix is not None else np.eye(3)
+    to_original = np.diag([w / resized_width, h / resized_height, 1]) @ inverse
     t_transform = time.time() - t0
 
     # 2. 识别用图（去荧光底色、保留红笔）；分词用图（红笔也擦掉）
@@ -1262,6 +1268,11 @@ def ocr_and_detect(image_bytes):
     for word in all_words:
         for key in ('x0', 'y0', 'x1', 'y1'):
             word['bbox'][key] = int(word['bbox'][key])
+        box = word['bbox']
+        points = np.float32([[box['x0'], box['y0']], [box['x1'], box['y0']],
+                            [box['x1'], box['y1']], [box['x0'], box['y1']]])
+        points = cv2.perspectiveTransform(points[None], to_original)[0]
+        word['polygon'] = np.clip(points, 0, [w, h]).round(2).tolist()
         word['highlightRatio'] = float(word.get('highlightRatio', 0))
         word['confidence'] = float(word.get('confidence', 0))
 
@@ -1281,6 +1292,8 @@ def ocr_and_detect(image_bytes):
 
     return {
         'words': all_words,
+        'width': w,
+        'height': h,
         'highlightedWords': [w['text'] for w in highlighted],
         'fullText': '\n'.join(full_text_lines),
         'timing': {
@@ -1317,6 +1330,29 @@ def handle_ocr():
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/v2', methods=['POST'])
+def handle_ocr_v2():
+    from binascii import Error as Base64Error
+
+    from ocr_v2 import InvalidPhoto, recognize
+
+    if request.content_length and request.content_length > 17 * 1024 * 1024:
+        return jsonify({'status': 'retake', 'error': '图片超过大小限制'}), 413
+    try:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('image'), str):
+            raise InvalidPhoto('缺少图片')
+        mark_mode = data.get('markMode', 'mixed')
+        if mark_mode not in ('highlight', 'mixed'):
+            raise InvalidPhoto('无效的标记模式')
+        return jsonify(recognize(base64.b64decode(data['image'], validate=True), mark_mode=mark_mode))
+    except (InvalidPhoto, Base64Error) as error:
+        return jsonify({'status': 'retake', 'error': str(error)}), 400
+    except Exception:
+        logging.exception('Photo OCR v2 failed')
+        return jsonify({'status': 'error', 'error': '拍照识词暂时无法处理图片'}), 503
+
+
 @app.route('/health', methods=['GET'])
 def health():
     # 识别后端是常驻服务，本进程启动即可接单；后端不可用会在请求时返回 503。
@@ -1339,6 +1375,11 @@ if __name__ == '__main__':
 
     signal.signal(signal.SIGTERM, lambda s, f: sys.exit(0))
     signal.signal(signal.SIGINT, lambda s, f: sys.exit(0))
+
+    if os.environ.get('OCR_V2_PRELOAD') == '1':
+        from ocr_v2 import warmup
+
+        warmup()
 
     # 后端是远程常驻服务，允许并发处理多个识别请求
     app.run(host=host, port=port, threaded=True)

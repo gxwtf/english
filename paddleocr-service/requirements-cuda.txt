@@ -1,0 +1,10 @@
+# Python 3.12, Linux, CUDA 12. Install into a dedicated venv outside the Web checkout.
+# Do not install the CPU and GPU variants of onnxruntime together.
+Flask==3.1.3
+waitress==3.0.2
+requests==2.34.2
+numpy==1.26.4
+opencv-python==4.11.0.86
+Pillow==13.0.0
+rapidocr==3.8.1
+onnxruntime-gpu==1.23.2

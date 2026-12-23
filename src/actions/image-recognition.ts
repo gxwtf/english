@@ -116,9 +116,9 @@ export async function recognizeWordsFromImage(
   const image = base64Image.startsWith('data:') ? base64Image.slice(base64Image.indexOf(',') + 1) : base64Image;
   if (!image || image.length > 16 * 1024 * 1024) throw new Error('请选择 12 MB 以下的图片');
 
-  if (process.env.PHOTO_WORD_OCR_V2 === '1' && markMode === 'highlight') {
+  if (process.env.PHOTO_WORD_OCR_V2 === '1') {
     try {
-      const result = await recognizePhotoV2(image);
+      const result = await recognizePhotoV2(image, markMode === 'pen' ? 'mixed' : 'highlight');
       const words = result.words.flatMap(({ id, text, polygon, decision }) => decision !== 'auto' ? [] : [{
         text, meanings: [], occurrence: { id, text, polygon, decision },
       }]);
@@ -131,7 +131,7 @@ export async function recognizeWordsFromImage(
         imageSize: { width: result.width, height: result.height },
         status: result.status,
         stats: { totalWords: result.words.length, highlightedCount: autoCount },
-        thinking: `找到 ${autoCount} 个高亮词\n识别用时 ${(result.latencyMs / 1000).toFixed(2)} 秒`,
+        thinking: `找到 ${autoCount} 个标记词\n识别用时 ${(result.latencyMs / 1000).toFixed(2)} 秒`,
         timing: { transform: prepare / 1000, enhance: 0, ocr: ocr / 1000,
           mask: (mask + align) / 1000, total: result.latencyMs / 1000 },
       };

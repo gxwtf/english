@@ -1,10 +1,10 @@
 /**
  * 拍照识词 OCR 本地服务进程管理器
  *
- * 链路：Next.js → 本地 Python 微服务（OpenCV 透视/高亮检测 + 行切片）
- *       → Unlimited-OCR-2（SGLang，默认 http://127.0.0.1:8014）。
+ * 生产环境由 systemd 管理常驻的 gxenglish-ocr.service，Web 只请求其 /v2。
+ * 未启用 v2 的旧接口通过 Unlimited-OCR-2 识别行切片。
  *
- * 本地 Python 进程仍然按需启动：应用启动时不拉起，首次识别时启动，
+ * 未设置 OCR_SERVICE_URL 时才按需启动本地 Python 进程，首次识别时启动，
  * 闲置或处理请求数超限后自动退出，避免常驻占用内存。
  *
  * 环境变量：

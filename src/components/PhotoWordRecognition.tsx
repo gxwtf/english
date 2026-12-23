@@ -358,7 +358,7 @@ export const PhotoWordRecognition = ({
           <div className="flex items-center justify-between gap-3 border-b p-4 sm:p-5">
             <div className="flex min-w-0 items-center gap-2">
               <Highlighter aria-hidden="true" className="size-5 shrink-0 text-brand-crimson" />
-              <DialogTitle className="leading-snug">拍照识别高亮单词</DialogTitle>
+              <DialogTitle className="leading-snug">拍照识别标记词</DialogTitle>
             </div>
             <Button size="icon-sm" variant="ghost" aria-label="关闭" disabled={!!saving} onClick={close}>
               <X />
@@ -389,7 +389,7 @@ export const PhotoWordRecognition = ({
                     <select id="photo-mark-mode" className="rounded-md border bg-background px-2 py-1" value={markMode}
                       onChange={event => setMarkMode(event.target.value === 'pen' ? 'pen' : 'highlight')}>
                       <option value="highlight">荧光笔</option>
-                      <option value="pen">红笔圈线</option>
+                      <option value="pen">荧光笔和红笔多划线</option>
                     </select>
                   </label>
                   <Button asChild size="sm" variant="outline">
