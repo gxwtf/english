@@ -58,8 +58,10 @@ class Strip:
         return float(self.bounds[3, 1] - self.bounds[0, 1])
 
 
-def _strip(gray, mask, polygon, mask_to_gray=None, *, short=False):
+def _strip(gray, mask, polygon, mask_to_gray=None, *, short=False, wide=False):
     points = np.float32(polygon)
+    if points.ndim == 2 and len(points) > 4 and len(points) % 2 == 0:
+        points = points[[0, len(points)//2-1, len(points)//2, -1]]
     if points.shape != (4, 2) or not np.isfinite(points).all():
         return None
     a, b, c, d = points
@@ -75,6 +77,13 @@ def _strip(gray, mask, polygon, mask_to_gray=None, *, short=False):
     columns = int(round((width / height + 1.20) / 1.58 * rows))
     target = np.float32([(0, 0), (columns - 1, 0), (columns - 1, rows - 1), (0, rows - 1)])
     transform = cv.getPerspectiveTransform(region, target)
+    # Keep a small right margin for a clipped final glyph without changing
+    # the sampling grid of the existing word or the recognition views.
+    columns += 10
+    if wide:
+        transform = np.float64([[1, 0, 24], [0, 1, 16], [0, 0, 1]]) @ transform
+        columns += 54
+        rows += 24
     pixels = cv.warpPerspective(gray, transform, (columns, rows), flags=cv.INTER_CUBIC, borderValue=255)
     mask_transform = transform if mask_to_gray is None else transform @ mask_to_gray
     marked = cv.warpPerspective(mask, mask_transform, (columns, rows), flags=cv.INTER_NEAREST) != 0
@@ -311,13 +320,21 @@ def _extended_box(strip, prefix):
     return np.round(np.clip(original, (0, 0), strip.original_size), 2).tolist()
 
 
-def _prefix_proposal(primary, reads, strip, prefix):
-    """Confirm the omitted leading glyph without changing the existing suffix."""
+def _prefix_proposal(primary, reads, strip, prefix, hints=()):
+    """Allow an omitted initial and only independently marked letters after it."""
     from ocr_latin_shapes import upper_ring
 
-    qualified = [(text, scores[0]) for text, total, scores, _ in reads
-                 if len(text) == len(primary) + 1 and text[1:] == primary and text.isalpha()
-                 and len(scores) == len(text) and text[0] != _skeleton(text[0]) and total >= .78]
+    qualified = []
+    for text, total, scores, _ in reads:
+        if (len(text) != len(primary)+1 or not text.isalpha() or len(scores) != len(text)
+                or text[0] == _skeleton(text[0]) or total < .78):
+            continue
+        if text[1:] != primary:
+            changed = [i for i, char in enumerate(primary) if char != text[i+1]]
+            if (_skeleton(text[1:]) != _skeleton(primary)
+                    or not all(i in hints and primary[i].isascii() and scores[i+1] >= .84 for i in changed)):
+                continue
+        qualified.append((text, scores[0]))
     if not qualified:
         return None
     counts = Counter(text for text, score in qualified if score >= .57)
@@ -379,20 +396,18 @@ class LatinAccentReview:
             results.append((unicodedata.normalize('NFC', text.strip()), float(score), info.confs, columns))
         return results
 
-    def review(self, gray, mask, occurrences, *, geometry_only=False, mask_to_gray=None):
+    def review(self, gray, mask, occurrences, *, geometry_only=False, mask_to_gray=None, vocabulary=None):
         from ocr_latin_shapes import restore_apostrophe, restore_visible_marks
 
         words = list(occurrences)
         proposals, crops = [], []
         fallbacks = {}
+        edge_indexes = []
         stats = {'considered': 0, 'geometryOnlyChanges': 0, 'eligibleLatin': 0, 'latinChanges': 0, 'latinCrops': 0}
         for index, item in enumerate(words):
             text = item['text']
             if item['decision'] == 'auto' and "'" in text and 3 <= len(text) <= 24:
-                outline = np.float32(item['polygon'])
-                if len(outline) > 4 and len(outline) % 2 == 0:
-                    outline = outline[[0, len(outline)//2-1, len(outline)//2, -1]]
-                crop = _strip(gray, mask, outline, mask_to_gray, short=True)
+                crop = _strip(gray, mask, item['polygon'], mask_to_gray, short=True)
                 if crop is not None:
                     restored = restore_apostrophe(crop, text)
                     if restored != text:
@@ -407,6 +422,12 @@ class LatinAccentReview:
             stats['considered'] += 1
             layers = {b: _ink_shapes(strip, b) for b in (-3, 4, -26, -33)}
             hints, dots, prefix = _shape_evidence(strip, text, layers=layers)
+            left = round(strip.bounds[0, 0])
+            shoulder = strip.marked[21:45, max(0, left-14):max(0, left-6)]
+            if (prefix is not None or len(hints) >= 2 or not text.isascii()
+                    or ('l' in text.lower() and (text[0].isupper() or text.startswith('ll')))
+                    or len(text) <= 4 and shoulder.size and shoulder.mean() >= .37):
+                edge_indexes.append(index)
             if len(text) == 2 and prefix is None:
                 continue
             if dots:
@@ -449,6 +470,25 @@ class LatinAccentReview:
                 if recognized != merged:
                     words[index] = {**words[index], 'text': merged}
                     stats['geometryOnlyChanges'] += 1
+            # Some edge cues are recognizable only after the first head
+            # restores the first accent. Keep the same per-page budget.
+            recovered = [i for i, (a, b) in enumerate(zip(occurrences, words))
+                         if b['decision'] == 'auto' and b['text'].isalpha()
+                         and a['text'] != b['text'] and not b['text'].isascii()]
+            indexes = list(dict.fromkeys(recovered + edge_indexes))
+            if indexes:
+                from ocr_latin_edges import review_edges
+
+                read = None if geometry_only or self._path is None or not self._path.is_file() or stats.get('latinFailed') else self._read
+                previous = list(words)
+                try:
+                    stats['latinCrops'] += review_edges(
+                        gray, mask, mask_to_gray, words, indexes[:_MAX_REVIEW], read, vocabulary)
+                except Exception:
+                    logging.getLogger(__name__).exception('Optional Latin edge review unavailable')
+                    stats['latinFailed'] = 1
+                    return previous, stats
+                stats['edgeChanges'] = sum(a['text'] != b['text'] for a, b in zip(previous, words))
             return words, stats
 
         if not crops or not self._path.is_file():
@@ -469,7 +509,7 @@ class LatinAccentReview:
             legacy = [read[:3] for read in reads[first:legacy_end]]
             proposal = _text_proposal(previous['text'], legacy, hints, prefix, supported) if len(legacy) == 2 else None
             if proposal is None and prefix is not None:
-                proposal = _prefix_proposal(previous['text'], reads[first:last], strip, prefix)
+                proposal = _prefix_proposal(previous['text'], reads[first:last], strip, prefix, hints)
             if proposal is None and anchors and prefix is None:
                 proposal = _anchored_proposal(previous['text'], reads[legacy_end:last], starts, anchors, strip.height)
             if proposal:

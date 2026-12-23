@@ -455,7 +455,10 @@ def merge_curved_read(occurrences, polygon, text, confidence, votes, index):
         primary, alternate = item['text'].casefold(), text.casefold()
         if item['ocrConfidence'] >= 0.82 and len(primary) > len(alternate) and alternate in primary:
             # A crop at the edge of a stroke can read the end of a word twice.
-            if not _outside_prefix(item, polygon, text, confidence, votes):
+            split = (item['decision'] == 'reject' and primary.startswith(alternate)
+                     and len(primary)-len(alternate) >= 2 and votes >= 3 and confidence >= .99
+                     and containment >= .73 and item.get('highlightWidth', 1.) < .83)
+            if not split and not _outside_prefix(item, polygon, text, confidence, votes):
                 return occurrences
 
     automatic = [match for match in matches if match[0]['decision'] == 'auto']
@@ -475,7 +478,10 @@ def merge_curved_read(occurrences, polygon, text, confidence, votes, index):
                        or (len(alternate) > len(primary) and primary in alternate)
                        or _outside_prefix(item, polygon, text, confidence, votes))
             uncertain = iou < 0.56 or item['ocrConfidence'] < 0.94
-            if votes < 3 or not (cropped or uncertain and _one_edit(primary, alternate)):
+            clipped_caps = (item['text'].isupper() and len(item['polygon']) > 4
+                            and item['ocrConfidence'] < .97 and text.islower() and len(text) >= 4
+                            and confidence >= .995 and containment >= .84 and .23 <= iou <= .57)
+            if votes < 3 or not (cropped or clipped_caps or uncertain and _one_edit(primary, alternate)):
                 return occurrences
     preserved = automatic[0][0] if automatic else None
     matched_ids = {item['id'] for item, *_ in matches}

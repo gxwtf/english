@@ -68,9 +68,53 @@ def red_stroke_evidence(image, polygon):
     shaded &= pen
     core = shaded & (excess >= 6).astype(np.uint8)
     evidence = multiple_red_strokes(pen, ink, points, shaded=shaded, core=core)
-    if evidence and (_single_ridge(crop, points, excess) or _continues_as_printed_rule(image, polygon)):
-        return None
+    if evidence:
+        if _single_ridge(crop, points, excess) or _continues_as_printed_rule(image, polygon):
+            return None
+    elif (excess >= 16).mean() > .015:
+        # Very short words can leave too few clear columns for Hough lines.
+        evidence = _dense_strokes(crop, points, excess, ink)
+        if evidence and _continues_as_printed_rule(image, polygon):
+            return None
     return evidence
+
+
+def _dense_strokes(crop, points, excess, printed):
+    """Two distinct, persistent peaks within the printed body, separated by a valley."""
+    b, _, r = cv.split(crop)
+    strength = cv.min(excess, cv.add(cv.subtract(r, b), 4))
+    patch = _rectify(strength, printed, points, intensities=True)
+    if patch is None:
+        return None
+    ink, _, height, pad = patch
+    _, text, _, _ = _rectify(printed, printed, points)
+    neutral = text[pad:pad+height].mean()
+    if ink.shape[1] > 4 * height or neutral < .075:
+        return None
+    start = pad+round(.09*height)
+    middle = ink[start:pad+round(.91*height)]
+    # A single strike-through, an underline or the two sides of a printed
+    # frame must not vote. Look for two persistent interior horizontal rows.
+    profile = cv.dilate(middle, np.ones((3, 1), np.uint8))
+    supported = profile >= 14
+    possible = np.flatnonzero(supported.mean(axis=1) >= .57)
+    for a, b in combinations(possible, 2):
+        if not .24*height <= b-a <= .69*height:
+            continue
+        dual = supported[a] & supported[b]
+        valley = middle[a+1:b].min(axis=0)
+        valid = dual & (valley <= .55*np.minimum(profile[a], profile[b]))
+        if valid.mean() > .47 and all(span.mean() >= .27 for span in np.array_split(valid, 3)):
+            tracks = []
+            for pos in (a, b):
+                cols = np.flatnonzero(supported[pos])
+                tracks.append(Track(int(cols[0]), int(cols[-1])+1, float(start+pos), 0.,
+                                    float(supported[pos].mean())))
+            return {'dense': True, 'tracks': tracks, 'neutralInk': float(neutral),
+                    'overlap': float((min(t.end for t in tracks) - max(t.begin for t in tracks))/ink.shape[1]),
+                    'sharedSupport': float(dual.mean()), 'separation': float((b-a)/height),
+                    'valleyFill': float((~valid[dual]).mean())}
+    return None
 
 
 def _single_ridge(crop, points, excess):
@@ -102,8 +146,19 @@ def _single_ridge(crop, points, excess):
     # of a single wavy underline cannot vote for one another across the word.
     middle = np.rint((dominant[x] + y) / 2).astype(int)
     valley = np.minimum.reduce([patch[middle + step, x] for step in (-1, 0, 1)])
-    support = np.unique(x[valley <= .63 * patch[y, x]]).size
-    return support < .16 * len(columns)
+    distinct = valley <= .63 * patch[y, x]
+    support = np.unique(x[distinct]).size
+    if support < .16 * len(columns):
+        return True
+    # Compression near a dark letter can echo the main line. The echo
+    # never approaches the dominant pigment on clear paper at that scale.
+    level = np.quantile(strongest, .70)
+    centered = (dominant >= pad+.25*height) & (dominant <= pad+.75*height)
+    if level >= 32 and (centered & (strongest >= .48 * level)).mean() > .77:
+        robust = distinct & (patch[y, x] >= .36 * level)
+        if np.unique(x[robust]).size < .06 * len(columns):
+            return True
+    return False
 
 
 def has_yellow_highlight(image, polygon):

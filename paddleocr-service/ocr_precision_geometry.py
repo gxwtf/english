@@ -67,6 +67,50 @@ def _body_above_rule(image, polygon, sample_word):
     return np.float32([a+top*down, b+top*down, b+bottom*down, a+bottom*down])
 
 
+def restore_clipped_stems(image, polygon, *, sample_word):
+    """Recover clipped stems and aligned dots when the box only spans the central body."""
+    a, b, c, d = polygon
+    down = (d - a + c - b) / 2
+    height = np.linalg.norm(down)
+    if height < 7 or np.linalg.norm(b - a + c - d) < 6 * height:
+        return polygon
+    expanded = np.float32([a-.70*down, b-.70*down, c+.70*down, d+.70*down])
+    patch = sample_word(image, expanded, 96, cv.INTER_LINEAR)
+    if patch is None:
+        return polygon
+    gray = patch.max(axis=2)
+    if np.ptp(gray) < 55:
+        return polygon
+    _, ink = cv.threshold(gray, 0, 1, cv.THRESH_BINARY_INV | cv.THRESH_OTSU)
+    _, _, stats, _ = cv.connectedComponentsWithStats(ink)
+    x, y, w, h, area = stats[1:].T
+    # The original body occupies rows 28..67. Only count connected ink
+    # traversing that body, so nearby printing cannot enlarge the box.
+    inside = ((y <= 35) & (y+h >= 60) & (h <= 69) & (w <= .48*ink.shape[1])
+              & (area >= .09*w*h) & (area >= 60))
+    lower = inside & (y >= 22) & (y+h >= 76)
+    if (inside.sum() < 3 or (x+w)[inside].max() - x[inside].min() < .74*ink.shape[1]):
+        return polygon
+    first, last = y[inside].min(), (y+h)[inside].max()
+    # A detached dot can be the only piece missing above the body.
+    # Require both a narrow stem and alignment with the ink under it.
+    small = (w <= 13) & (h <= 13) & (area >= 19) & (y+h < first) & (y+h >= first-16)
+    if lower.any() and small.any():
+        centers = x+w/2
+        stems = inside & (w <= .64*h)
+        dot = small & (np.abs(centers[:, None]-centers[stems]) <= 6).any(axis=1)
+        if dot.any():
+            first = min(first, y[dot].min())
+    # When the central row itself runs beyond both edges, allow a
+    # single long stem to supply the remaining extent.
+    spans = ((y <= 23) & (y+h >= 70) & inside).sum() >= 3
+    if (first <= 1 or last >= 95 or first > 19 or last < 70
+            or not (spans or lower.any()) or last-first < (55 if spans else 63)):
+        return polygon
+    top, bottom = np.float32([first-1, last]) * (2.4/95) - .70
+    return np.float32([a+top*(d-a), b+top*(c-b), b+bottom*(c-b), a+bottom*(d-a)])
+
+
 def refine_printed_word(image, mask, polygon, *, sample_word):
     polygon = np.asarray(polygon, np.float32)
     if polygon.shape != (4, 2):

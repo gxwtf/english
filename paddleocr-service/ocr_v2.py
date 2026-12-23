@@ -1771,9 +1771,12 @@ def recognize(data, *, mark_mode='mixed'):
         width, height = result['width'], result['height']
         for reader, start, votes in ((recover_marker_rows, 5000, 3), (recover_local_highlight_rows, 3000, 2),
                                      (recover_adjacent_pink_rows, 4000, 2)):
+            extra = {}
+            if reader is recover_marker_rows and os.environ.get('OCR_V2_LATIN_REC_MODEL'):
+                extra['accent_review'] = _accent_reviewer
             proposals = reader(
                 image, result['words'], grayscale=_text_gray, engine=_engine, lock=_OCR_LOCK,
-                layout_boxes=_layout_boxes, sample_word=_sample_word, punctuation=_PUNCTUATION,
+                layout_boxes=_layout_boxes, sample_word=_sample_word, punctuation=_PUNCTUATION, **extra,
             )
             if not proposals:
                 continue
@@ -1785,8 +1788,9 @@ def recognize(data, *, mark_mode='mixed'):
                 result['status'] = 'ok'
         result['stagesMs']['localRows'] = round((time.perf_counter() - checking) * 1000, 1)
     if mark_mode == 'highlight':
-        from ocr_confirm_artifacts import suppress_confirm_artifacts
-        from ocr_marker_geometry import suppress_line_tails
+        from ocr_confirm_artifacts import suppress_confirm_artifacts, suppress_contained_fragments
+        from ocr_marker_geometry import suppress_line_tails, verify_row_support
+        from ocr_precision_geometry import restore_clipped_stems
         from ocr_low_confidence import reread_source_clipped_words
         from ocr_photo_rectification import filter_source_edges
         from ocr_source_word_geometry import suppress_wide_brush_tails
@@ -1798,6 +1802,18 @@ def recognize(data, *, mark_mode='mixed'):
         reread_source_clipped_words(image, result['words'], sample_word=_sample_word, engine=_engine, lock=_OCR_LOCK,
                                     punctuation=_PUNCTUATION)
         suppress_confirm_artifacts(image, result, sample_word=_sample_word, lab=source_lab)
+        verify_row_support(image, result, sample_word=_sample_word)
+        suppress_contained_fragments(result)
+        for item in result['words']:
+            if (item['decision'] != 'auto' or len(item['polygon']) != 4 or len(item['text']) < 3
+                    or item['ocrConfidence'] < .95 or item.get('highlightDensity', 0.) < .48
+                    or item.get('highlightWidth', 0.) < .72):
+                continue
+            outline = np.float32(item['polygon'])
+            adjusted = restore_clipped_stems(image, outline, sample_word=_sample_word)
+            if adjusted is not outline:
+                item['polygon'] = np.clip(adjusted.astype(float), (0, 0),
+                                          (image.shape[1]-1, image.shape[0]-1)).round(2).tolist()
         if any(w['decision'] == 'auto' and len(w['text']) >= 6 for w in result['words']):
             from ocr_tight_pairs import review_tight_pairs
             from server import load_words
@@ -1921,7 +1937,7 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
             excluded_ink.add(index)
         ring = index in circled and not reversed_print
         pen_tracks = (read_red_pen and not reversed_print and not ring and (decision != 'auto' or density < .32)
-                      and word.confidence >= .88
+                      and word.confidence >= (.84 if decision == 'confirm' and density >= .18 else .88)
                       and retained_pen(word, density) and red_stroke_evidence(working, word.polygon))
         strong_highlight = decision == 'auto' and covered >= .72 and density >= .32
         printed_word = False
@@ -2065,7 +2081,8 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         # Read the original ink and project the paint mask only inside each crop.
         accent_gray = working_gray if working is image else _text_gray(image)
         paint_transform = None if working is image else inverse
-        occurrences, _ = _accent_reviewer().review(accent_gray, mask, occurrences, mask_to_gray=paint_transform)
+        occurrences, _ = _accent_reviewer().review(accent_gray, mask, occurrences, mask_to_gray=paint_transform,
+                                                    vocabulary=load_words())
     ended = time.perf_counter()
     stages = {
         'prepare': round((prepared - started) * 1000, 1),

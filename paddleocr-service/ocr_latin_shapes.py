@@ -21,6 +21,11 @@ def _crossbar(ink, body, letter='L'):
     mid = int(stem[len(stem) // 2])
     _, labels = cv.connectedComponents(patch)
     component = labels == int(np.bincount(labels[:, mid]).argmax())
+    # A plain italic stem moves sideways while keeping nearly constant
+    # thickness. An actual stroke broadens it locally, even in italics.
+    thickness = component.sum(axis=1)
+    if np.count_nonzero(thickness >= np.percentile(thickness, 25) + max(2, .063*h)) < 2:
+        return False
     left = component.argmax(axis=1)
     right = body.width - 1 - component[:, ::-1].argmax(axis=1)
     if letter == 'E' and (glyph[:round(.19*h)].sum(axis=1).max() >= .64 * body.width
@@ -45,6 +50,40 @@ def _crossbar(ink, body, letter='L'):
     return (len(before) >= 2 and len(after) >= 2
             and .11 * h < before.mean() - after.mean() < .43 * h
             and np.max(right) - np.min(left) >= .25*h)
+
+
+def _diagonal_stem(ink, body, height, uppercase):
+    """Measure the opposed ends of a short oblique bar across a vertical stem."""
+    h = min(body.height, round(1.04*height))
+    if h < .75*height or body.width < .25*h:
+        return False
+    glyph = ink[body.top:body.top+h, body.left:body.left+min(body.width, round(.69*h))]
+    middle = glyph[round(.17*h):round(.83*h)]
+    vertical = np.flatnonzero(middle.mean(axis=0) >= .96)
+    if not len(vertical) or vertical[0] > .32*h or vertical[-1]-vertical[0] > .22*h:
+        return False
+    axis = int(np.median(vertical))
+    if glyph[:, axis].mean() < .88:
+        return False
+    # Follow only the continuous ink on each side of the stem. The end
+    # of a neighboring letter may touch it on one or two rows.
+    left = np.cumprod(glyph[:, :axis+1][:, ::-1], axis=1).sum(axis=1).astype(float)
+    right = np.cumprod(glyph[:, axis:], axis=1).sum(axis=1).astype(float)
+    rows = np.arange(h)/h
+    stem = ((rows >= .18) & (rows < .28)) | ((rows > .72) & (rows <= .82))
+    thickness = left + right
+    center = (rows > .28) & (rows < .72)
+    if np.count_nonzero(thickness[center] >= np.median(thickness[stem]) + max(2, .063*h)) < 2:
+        return False
+    left -= np.median(left[stem])
+    right -= np.median(right[stem])
+    a = np.flatnonzero((rows > .36) & (rows < .71) & (left >= max(2, .05*h)))
+    b = np.flatnonzero((rows > .24) & (rows < .55) & (right >= max(2, .05*h)))
+    if min(len(a),len(b)) < 2 or max(len(a),len(b)) > .27*h:
+        return False
+    return (max(left[a])+max(right[b]) >= .15*h and
+            (.11 if uppercase else .065)*h < a.mean()-b.mean() <= .42*h
+            and np.quantile(a, .25) > np.quantile(b, .75))
 
 
 def _separate_ascender(ink, bodies, text, height):
@@ -109,9 +148,21 @@ def _accent_form(ink, body, mark, height):
         return None
     if w >= 2.45 * h and .20 * height <= w <= .48 * height and mark.area >= .62 * h*w:
         return '\u0304'
+    patch = ink[mark.top:mark.bottom, mark.left:mark.right]
+    if (.23*height <= w <= .55*height and .11*height <= h <= .34*height
+            and 1.1 <= w/h <= 2.3 and .29 <= mark.area/(w*h) <= .76 and not _enclosed(patch)):
+        # A caron or circumflex has two opposed diagonals. Estimate their
+        # direction independently so that an acute accent cannot qualify.
+        bands = [np.nonzero(part)[0] for part in np.array_split(patch, 3, axis=1)]
+        if all(len(rows) >= 3 for rows in bands):
+            left, middle, right = (rows.mean() for rows in bands)
+            if abs(left-right) < .17*h:
+                if middle-max(left, right) > .17*h:
+                    return '\u030c'
+                if min(left, right)-middle > .17*h:
+                    return '\u0302'
     if not .54 <= w/h <= 1.62 or max(w,h) > .29 * height:
         return None
-    patch = ink[mark.top:mark.bottom, mark.left:mark.right]
     y, x = np.nonzero(patch)
     if len(x) < 9 or not (np.ptp(x) and np.ptp(y)):
         return None
@@ -145,26 +196,70 @@ def _has_macron(ink, body, height):
     return False
 
 
+def _capital_i(ink, body):
+    """Require a narrow vertical stem with two horizontal, symmetric serifs."""
+    if body.height < 20 or not .22 <= body.width/body.height <= .57:
+        return False
+    letter = ink[body.top:body.bottom, body.left:body.right]
+    bars = np.count_nonzero(letter, axis=1)
+    edge = round(.19 * body.height)
+    return (min(bars[:edge].max(), bars[-edge:].max()) >= .82*body.width
+            and bars[edge:-edge].max() <= .55*body.width
+            and letter[:, body.width//2].mean() >= .90)
+
+
+def _x_height(bodies, text):
+    sizes = [g.height for g, c in zip(bodies, text) if c in 'acemnorsuvwxz']
+    return float(np.median(sizes)) if len(sizes) >= 2 else None
+
+
 def restore_visible_marks(strip, text, shapes, associate):
     """Require stable letter alignment and the same glyph at two contrast levels."""
-    votes = Counter()
+    layers = []
     height = strip.height
     left, right = strip.bounds[:2, 0]
     for ink, bodies, marks in shapes:
+        votes = Counter()
+        layers.append(votes)
         interior = [g for g in bodies if left - .11 * height <= g.x <= right + .11 * height]
         if not interior:
             continue
         interior = _separate_ascender(ink, interior, text, height)
+        # A capital at the left margin is unambiguous even when another
+        # pair of glyphs touch, or one wide glyph has a hairline break.
+        if (text.startswith('L') and abs(interior[0].left-left) < .27*height
+                and (_crossbar(ink, interior[0], 'L') or _diagonal_stem(ink, interior[0], height, True))):
+            votes[0, 'Ł'] += 1
+        if text.count('l') == 1 and len(text) > 3:
+            pos = text.index('l')
+            if (0 < pos < len(interior)-1 and interior[pos].height >= .82*height
+                    and _diagonal_stem(ink, interior[pos], height, False)):
+                votes[pos, 'ł'] += 1
         if len(interior) != len(text):
             # Neighboring ascenders may touch. An initial capital still has
             # an unambiguous position even when later letters are joined.
             if text.startswith('A') and abs(interior[0].left - left) < .32*height and upper_ring(ink, interior[0]):
                 votes[0, 'Å'] += 1
+            if len(interior)+1 == len(text) and text.count('l') == 1:
+                # A single later ligature need not suppress an unambiguous
+                # crossed stem in the aligned prefix.
+                i = text.index('l')
+                crossed = [j for j, g in enumerate(interior)
+                           if g.height >= .78*height and _crossbar(ink, g, 'l')]
+                if crossed == [i] and i < len(interior)-1:
+                    votes[i, 'ł'] += 1
             continue
+        x_height = _x_height(interior, text)
         for i, (char, body) in enumerate(zip(text, interior)):
             if not char.isascii() or not char.isalpha():
                 continue
+            if (i == 0 and char == 't' and x_height and body.height > 1.23*x_height
+                    and body.width >= .51*body.height and _crossbar(ink, body, 'E')):
+                votes[i, 'Ł'] += 1
+                continue
             if char in 'LlEt' and _crossbar(ink, body, char):
+                if i == 0 and char == 'L':
+                    continue
                 votes[i, 'Ł' if char in 'LE' else 'ł'] += 1
                 continue
             if char == 'A' and upper_ring(ink, body):
@@ -177,6 +272,15 @@ def restore_visible_marks(strip, text, shapes, associate):
             if len(attached) != 1:
                 continue
             accent = _accent_form(ink, body, attached[0], height)
+            if i == 0 and char == 'l' and accent == '\u0302' and body.width <= .22*height:
+                votes[i, 'Î'] += 1
+                continue
+            if i == 0 and char == 'f' and accent == '\u0302' and _capital_i(ink, body):
+                votes[i, 'Î'] += 1
+                continue
+            if (char in 'ZS' and accent == '\u030c' and x_height
+                    and .92*x_height < body.height < 1.10*x_height):
+                char = char.lower()
             if not accent or (char in 'ijIJ' and accent != '\u0304'):
                 continue
             if accent == '\u0307' and char not in 'cCzZgGeE':
@@ -184,6 +288,7 @@ def restore_visible_marks(strip, text, shapes, associate):
             composed = unicodedata.normalize('NFC', char + accent)
             if len(composed) == 1:
                 votes[i, composed] += 1
+    votes = Counter(key for layer in layers for key in layer)
     result = list(text)
     for (i, updated), count in votes.items():
         if count >= 2 and not any(j == i and other != updated for j, other in votes):

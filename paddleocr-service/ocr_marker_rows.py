@@ -17,13 +17,32 @@ class Field:
     anchors: tuple
 
 
+def _reliable_anchor(word):
+    """A confident transcription can still span the wrong printed row."""
+    if (word['decision'] != 'auto' or word['ocrConfidence'] < .92
+            or len(word['text']) < 2 or word.get('highlightDensity', 1.) < .34):
+        return False
+    polygon = np.asarray(word['polygon'], np.float32)
+    if len(polygon) != 4:
+        # The curve reader can agree across several crops that all
+        # truncate the same letter bodies. Recheck uncertain curve reads.
+        return word['ocrConfidence'] >= .97
+    a, b, c, d = polygon
+    width = np.linalg.norm(b - a + c - d)
+    height = np.linalg.norm(d - a + c - b)
+    return width >= .37 * height * len(word['text'])
+
+
 def _fields(image, words, sample_word):
     seeds = {}
     for word in words:
-        if (word['decision'] != 'auto' or word['ocrConfidence'] < .92
-                or len(word['polygon']) != 4 or len(word['text']) < 2):
+        if not _reliable_anchor(word):
             continue
         polygon = np.float32(word['polygon'])
+        if len(polygon) > 4 and len(polygon) % 2 == 0:
+            polygon = polygon[[0, len(polygon)//2-1, len(polygon)//2, -1]]
+        if polygon.shape != (4, 2):
+            continue
         a, b, c, d = polygon
         along, down = (b - a + c - d) / 2, (d - a + c - b) / 2
         height = np.linalg.norm(down)
@@ -56,11 +75,18 @@ def _components(colors, field):
     possible = []
     for label, (x, y, width, height, area) in enumerate(stats[1:], 1):
         if (not 1.45 * size <= width <= 12 * size or not .65 * size <= height <= 7.4 * size
-                or area < .44 * width * height or area < .63 * size * width):
+                or area < .57 * size * width):
             continue
         rect = np.float32([[x, y], [x + width, y], [x + width, y + height], [x, y + height]])
         if any(_overlap(rect, polygon)[1] >= .37 for polygon in field.anchors):
             continue
+        if area < .44 * width * height:
+            # A diagonal swatch occupies only a small fraction of its
+            # axis-aligned box. Measure compactness along the stroke itself.
+            pixels = np.uint8(labels[y:y + height, x:x + width] == label)
+            (_, _), (along, across), _ = cv.minAreaRect(cv.findNonZero(pixels))
+            if area < .61 * (along + 1) * (across + 1):
+                continue
         possible.append((int(area), label))
     for _, label in sorted(possible, reverse=True)[:5]:
         x, y, width, height, area = stats[label]
@@ -79,15 +105,19 @@ def _isolated_field(image):
         _, _, stats, _ = cv.connectedComponentsWithStats(paint)
         sizes, rows = [], []
         for x, y, width, height, area in stats[1:]:
-            if (height < 4 or not 1.22*height <= width <= 8*height or area < .48*width*height
+            aspect = 1.10 if color == 3 else 1.22
+            if (height < 4 or not aspect*height <= width <= 8*height or area < .48*width*height
                     or width > .24*paint.shape[1] or height > .09*paint.shape[0]):
                 continue
             sizes.append(4*area/width)
             rows.append(y + height/2)
         if not 3 <= len(sizes) <= 12 or np.ptp(rows) < .15*len(sample):
             continue
-        size = np.median(sizes)
-        if np.sum(np.abs(sizes - size) < .42*size) >= 3:
+        ordered = np.sort(sizes)
+        size = np.median(ordered)
+        joined_pair = (color == 3 and len(sizes) == 3 and 2.3*size <= ordered[-1] <= 4.4*size
+                       and ordered[0] >= .68*size)
+        if joined_pair or np.sum(np.abs(sizes - size) < .42*size) >= 3:
             yield Field(color, float(.88*size), 0., ())
 
 
@@ -147,7 +177,7 @@ def _ink_rows(image, field, x, y, component, source):
     bottom = int(normal.min())
     profile = np.bincount(normal - bottom)
     rows = _runs(profile >= max(2, .029 * w), max(2, round(.15 * size)))
-    rows = [(top + bottom, stop + bottom) for top, stop in rows if .40 * size <= stop - top <= 1.70 * size]
+    rows = [(top + bottom, stop + bottom) for top, stop in rows if .40 * size <= stop - top <= 1.82 * size]
     if len(rows) != (2 if multiple else 1):
         return [], multiple
     boxes = []
@@ -176,14 +206,17 @@ def _ink_rows(image, field, x, y, component, source):
     return boxes, multiple
 
 
-def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, punctuation, **_):
+def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, punctuation, accent_review=None, **_):
     """Require at least three agreeing reads of an unexplained patch of printed text."""
     fields = list(_fields(image, words, sample_word))
     automatic = [w for w in words if w['decision'] == 'auto']
-    if not automatic:
+    if not fields:
         fields = list(_isolated_field(image))
     if not fields:
         return []
+    # This recovery head has a narrower alphabet than the Latin reviewer.
+    # Never let an ASCII-only retry erase a previously resolved accent.
+    anchors = [w for w in automatic if _reliable_anchor(w) or not w['text'].isascii()]
     colors = marker_color(image)
     groups, outlines = [], []
     for field in fields:
@@ -198,8 +231,9 @@ def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, p
                 covered, density = float((support >= .23).mean()), float(support.mean())
                 if covered < .76 or density < .43:
                     continue
-                if any(iou >= .66 or (len(w['text']) > 1 and w['ocrConfidence'] >= .95 and w.get('highlightDensity', 0.) >= .43
-                                      and overlap >= .36) for w in automatic
+                if any(iou >= .66 or (overlap >= .36 and
+                       (not w['text'].isascii() or w['ocrConfidence'] >= .95 and w.get('highlightDensity', 0.) >= .43))
+                       for w in anchors
                        for iou, overlap in [_overlap(box, w['polygon'])]):
                     continue
                 accepted.append((box, covered, density))
@@ -211,7 +245,8 @@ def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, p
                 break
     if not outlines:
         return []
-    reads = read_painted_word_boxes(engine(), lock, grayscale(image), outlines, punctuation, min_votes=3)
+    gray = grayscale(image)
+    reads = read_painted_word_boxes(engine(), lock, gray, outlines, punctuation, min_votes=3)
     texts = {id(box): (text, confidence) for text, confidence, box in reads}
     proposals = []
     for index, (multiple, accepted) in enumerate(groups):
@@ -228,4 +263,10 @@ def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, p
     # Without a recognized seed, require confirmation from multiple independent patches.
     if not automatic and len({index for index, *_ in proposals}) < 2:
         return []
+    if proposals and accent_review is not None:
+        # These boxes did not exist at the time of the page's Latin review.
+        items = [dict(text=text, polygon=box, decision='auto') for _, text, _, box, _, _ in proposals]
+        reviewed, _ = accent_review().review(gray, colors, items)
+        proposals = [(idx, item['text'], conf, item['polygon'], width, density)
+                     for (idx, _, conf, _, width, density), item in zip(proposals, reviewed)]
     return proposals

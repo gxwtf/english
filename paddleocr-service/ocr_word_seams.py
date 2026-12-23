@@ -44,7 +44,7 @@ def split_painted_words(gray, lab, mask, words, *, coverage, sample_word, engine
         if not (6 <= len(word.text) <= 24 and _PRINTED_TOKEN.fullmatch(word.text) and word.confidence >= .90):
             continue
         width, density = coverage(mask, word)
-        if not (.25 <= width <= .74 and density >= .22):
+        if not (.25 <= width <= .83 and density >= .22):
             continue
         if image is None and paint is None:
             light, green_red, blue_yellow = cv.split(lab)

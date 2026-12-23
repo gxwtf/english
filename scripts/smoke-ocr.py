@@ -37,6 +37,28 @@ def sample(kind):
     return cv2.imencode('.png', image, [cv2.IMWRITE_PNG_COMPRESSION, level])[1].tobytes()
 
 
+def check_text(session, url):
+    """A page without highlighter must still be readable by material imports."""
+    body = {'image': b64encode(sample('control')).decode('ascii')}
+    response = session.post(url + '/text', json=body, timeout=10)
+    response.raise_for_status()
+    result = response.json()
+    if (result.get('status') != 'ok' or result.get('text') != 'A little garden at home'
+            or len(result.get('lines', ())) != 1 or len(result['lines'][0].get('box', ())) != 4
+            or (result.get('width'), result.get('height')) != (720, 300)):
+        raise RuntimeError('OCR full-page reading failed')
+    blank = cv2.imencode('.png', np.full((180, 500, 3), 255, np.uint8))[1]
+    response = session.post(url + '/text', json={'image': b64encode(blank).decode('ascii')}, timeout=10)
+    response.raise_for_status()
+    empty = response.json()
+    if empty.get('status') != 'empty' or empty.get('text') != '' or empty.get('lines') != []:
+        raise RuntimeError('OCR blank page should return no text')
+    bad = session.post(url + '/text', json={'image': '!'}, timeout=4)
+    if bad.status_code != 400 or bad.json().get('status') != 'error':
+        raise RuntimeError('Full-page OCR must reject a malformed upload')
+    print('OCR text, blank page and malformed input OK')
+
+
 def check(session, url, bundle, pid):
     deadline = time.monotonic() + 45
     while True:
@@ -59,6 +81,9 @@ def check(session, url, bundle, pid):
     with ZipFile(bundle) as archive:
         if 'ocr_pen_loops.py' in archive.namelist():
             cases.append('circle')
+        has_text = 'ocr_text.py' in archive.namelist()
+    if has_text:
+        check_text(session, url)
     for kind in cases:
         mode = 'mixed' if kind in ('mixed', 'circle') else 'highlight'
         body = dict(image=b64encode(sample(kind)).decode('ascii'), markMode=mode)

@@ -2,6 +2,7 @@
 
 from difflib import SequenceMatcher
 import re
+import unicodedata
 
 import cv2 as cv
 import numpy as np
@@ -164,6 +165,11 @@ def painted_word_boxes(gray, lab, raw_mask, *, limit=12):
     return boxes
 
 
+def _latin_token(text):
+    return len(text) >= 3 and text.isalpha() and all(
+        c.isascii() or unicodedata.name(c, '').startswith('LATIN ') for c in text)
+
+
 def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_votes=2):
     """Require the same English word in independent tight and padded crops."""
     from rapidocr.ch_ppocr_rec.typings import TextRecInput
@@ -174,7 +180,7 @@ def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_vo
     views = [(0., 0., 0.), (.13, .12, 0.), (.09, -.07, 0.)]
     if min_votes >= 3:
         # Include a little surrounding paper when the original crop cuts a serif.
-        views.append((.05, .075, .08))
+        views.extend(((.05, .075, .08), (.20, -.04, .05)))
     crops = []
     for outline in outlines:
         a, b, c, d = outline
@@ -195,10 +201,13 @@ def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_vo
         texts = [text.strip(punctuation) for text in decoded.txts[region]]
         scores = decoded.scores[region]
         for text in dict.fromkeys(texts):
-            if not re.fullmatch(r"[A-Za-z]{3,}(?:[-'][A-Za-z]+)*", text):
+            if not (re.fullmatch(r"[A-Za-z]{3,}(?:[-'][A-Za-z]+)*", text)
+                    or min_votes >= 3 and _latin_token(text)):
                 continue
             agreed = [float(score) for value, score in zip(texts, scores) if value == text and score >= .97]
-            if len(agreed) >= min_votes:
+            stable = (min_votes >= 3 and len(agreed) >= 2 and max(agreed) >= .99
+                      and sum(t == text and c >= .92 for t, c in zip(texts, scores)) >= 4)
+            if len(agreed) >= min_votes or stable:
                 results.append((text, min(agreed), outline))
     return results
 

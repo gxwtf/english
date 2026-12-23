@@ -127,6 +127,63 @@ def _artifact_reason(word, automatic, lab, sample_word, image=None):
     return None
 
 
+def suppress_contained_fragments(result):
+    """Drop a weaker reread of the same printed prefix or suffix on a second OCR line."""
+    words = [w for w in result['words'] if w['decision'] == 'auto' and w['markKind'] == 'highlight']
+    replaced = {}
+    for word in words:
+        part = word['text']
+        if not part.isalpha() or len(part) < 2:
+            continue
+        for other in words:
+            whole = other['text']
+            if (whole.casefold() == part.casefold()
+                    and other['ocrConfidence'] > word['ocrConfidence']
+                    and (part == whole or other['ocrConfidence'] >= max(.95, word['ocrConfidence'] + .04))):
+                iou, coverage = _overlap(word['polygon'], other['polygon'])
+                if iou >= .53 and coverage >= .74:
+                    word.update(decision='reject', marked=False)
+                    replaced[word['id']] = other['id']
+                    break
+            if (word['ocrConfidence'] >= .94 or len(part) > 5 or not whole.isalpha()
+                    or not len(part) < len(whole) <= 2*len(part)+1
+                    or not (whole.startswith(part) or whole.endswith(part))
+                    or other['ocrConfidence'] < max(.96, word['ocrConfidence']+.05)):
+                continue
+            iou, coverage = _overlap(word['polygon'], other['polygon'])
+            if coverage < .75 or iou < .32:
+                continue
+            # The shorter read must lie along the same baseline and on
+            # the specific side of the longer word its letters belong to.
+            outline = np.float32(other['polygon'])
+            if outline.shape != (4, 2):
+                continue
+            axis = (outline[1]-outline[0] + outline[2]-outline[3])/2
+            if np.linalg.norm(axis) < 5:
+                continue
+            fraction = (np.float32(word['polygon']) - outline[[0, 3]].mean(axis=0)) @ axis / (axis @ axis)
+            left = 0. if whole.startswith(part) else 1.-len(part)/len(whole)
+            right = left + len(part)/len(whole)
+            if max(abs(fraction.min()-left), abs(fraction.max()-right)) > .19:
+                continue
+            word.update(decision='reject', marked=False)
+            replaced[word['id']] = other['id']
+            break
+    if replaced:
+        revised = []
+        for group in result['phrases']:
+            # Each substitution increases confidence, so chains terminate.
+            ids = []
+            for key in group['wordIds']:
+                while key in replaced:
+                    key = replaced[key]
+                if key not in ids:
+                    ids.append(key)
+            if len(ids) >= 2:
+                revised.append({**group, 'wordIds': ids})
+        result['phrases'] = revised
+
+
 def suppress_confirm_artifacts(image, result, *, sample_word, lab=None):
     """Reject only confirmation artifacts while retaining visible automatic words."""
     candidates = [word for word in result['words'] if word['decision'] == 'confirm'
