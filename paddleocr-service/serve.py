@@ -1,13 +1,17 @@
 """Loopback-only v2 worker. systemd supervises one process sharing one CUDA engine."""
+import base64
+from binascii import Error as Base64Error
 import hashlib
 import logging
 import os
 from pathlib import Path
 import sys
 
-from flask import Flask
+from flask import Flask, jsonify, request
 from waitress import serve
 
+from ocr_text import recognize_text
+from ocr_v2 import InvalidPhoto
 from ocr_v2 import warmup
 from server import handle_ocr_v2, load_words
 
@@ -28,6 +32,21 @@ def main():
     app = Flask('gxenglish-ocr', static_folder=None)
     app.config['MAX_CONTENT_LENGTH'] = 17 * 1024 * 1024
     app.add_url_rule('/v2', view_func=handle_ocr_v2, methods=['POST'])
+
+    @app.post('/text')
+    def handle_ocr_text():
+        if request.content_length and request.content_length > 17 * 1024 * 1024:
+            return jsonify({'status': 'error', 'error': '图片超过大小限制'}), 413
+        try:
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or not isinstance(data.get('image'), str):
+                raise InvalidPhoto('缺少图片')
+            return jsonify(recognize_text(base64.b64decode(data['image'], validate=True)))
+        except (InvalidPhoto, Base64Error) as error:
+            return jsonify({'status': 'error', 'error': str(error)}), 400
+        except Exception:
+            logging.exception('Page OCR failed')
+            return jsonify({'status': 'error', 'error': '图片识别暂时不可用'}), 503
 
     @app.get('/health')
     def health():

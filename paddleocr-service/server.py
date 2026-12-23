@@ -1353,6 +1353,27 @@ def handle_ocr_v2():
         return jsonify({'status': 'error', 'error': '拍照识词暂时无法处理图片'}), 503
 
 
+@app.route('/text', methods=['POST'])
+def handle_ocr_text():
+    from binascii import Error as Base64Error
+
+    from ocr_text import recognize_text
+    from ocr_v2 import InvalidPhoto
+
+    if request.content_length and request.content_length > 17 * 1024 * 1024:
+        return jsonify({'status': 'error', 'error': '图片超过大小限制'}), 413
+    try:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('image'), str):
+            raise InvalidPhoto('缺少图片')
+        return jsonify(recognize_text(base64.b64decode(data['image'], validate=True)))
+    except (InvalidPhoto, Base64Error) as error:
+        return jsonify({'status': 'error', 'error': str(error)}), 400
+    except Exception:
+        logging.exception('Page OCR failed')
+        return jsonify({'status': 'error', 'error': '图片识别暂时不可用'}), 503
+
+
 @app.route('/health', methods=['GET'])
 def health():
     # 识别后端是常驻服务，本进程启动即可接单；后端不可用会在请求时返回 503。
