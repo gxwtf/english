@@ -169,7 +169,9 @@ export const PhotoWordRecognition = ({
       setStep('preview');
     } catch (err) {
       console.error('图片处理失败:', err);
-      if (run === recognitionRun.current) setError('图片处理失败，请重试');
+      if (run === recognitionRun.current) {
+        setError(err instanceof Error && err.message.startsWith('图片') ? err.message : '图片处理失败，请重试');
+      }
     } finally {
       if (run === recognitionRun.current) setPreparing(false);
     }

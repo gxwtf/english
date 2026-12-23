@@ -31,7 +31,11 @@ export async function recognizePhotoV2(image: string, markMode: 'highlight' | 'm
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 400 || response.status === 413) {
-      throw new Error('图片无法读取或太大，请重新选择');
+      // Expected input failures should take the same path as an unreadable photo.
+      return {
+        status: 'retake', width: 0, height: 0, words: [], phrases: [], latencyMs: 0,
+        stagesMs: { prepare: 0, mask: 0, ocr: 0, align: 0, review: 0 },
+      };
     }
     if (!response.ok) throw new Error(`OCR v2 returned ${response.status}`);
     return await response.json() as PhotoOcrV2Result;

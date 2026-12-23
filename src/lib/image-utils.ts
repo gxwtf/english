@@ -33,53 +33,64 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-// Match the upload preview and the bytes sent to the photo OCR server.
-export async function preparePhotoWordImage(file: File) {
-  const maxFileSize = 8 * 1024 * 1024;
-  const maxDimension = 3400;
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+function photoDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
     reader.onerror = () => reject(new Error('文件读取失败'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
-  if (file.size <= maxFileSize) return { dataUrl, compression: null };
-
-  const image = await loadImage(dataUrl);
-  const sourceWidth = image.naturalWidth;
-  const sourceHeight = image.naturalHeight;
-  const scale = Math.min(1, maxDimension / sourceWidth, maxDimension / sourceHeight);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(sourceWidth * scale);
-  canvas.height = Math.round(sourceHeight * scale);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Canvas 初始化失败');
-
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-  const maxDataUrlLength = maxFileSize * 1.37;
-  let quality = 0.9;
-  let compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-  while (compressedDataUrl.length > maxDataUrlLength && quality > 0.5) {
-    quality -= 0.1;
-    compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-  }
-  if (compressedDataUrl.length > maxDataUrlLength) {
-    canvas.width = Math.round(canvas.width * 0.7);
-    canvas.height = Math.round(canvas.height * 0.7);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    quality = 0.8;
-    compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
-  }
-
-  return {
-    dataUrl: compressedDataUrl,
-    compression: { sourceWidth, sourceHeight, width: canvas.width, height: canvas.height, quality },
-  };
 }
 
+function photoJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('图片编码失败')), 'image/jpeg', quality);
+  });
+}
+
+// Use one normalized image for both the preview and OCR, including small files
+// that decode beyond the worker's pixel limit (e.g. a large scan on white paper).
+export async function preparePhotoWordImage(file: File) {
+  const maxBytes = 8 * 1024 * 1024;
+  const maxPixels = 28_000_000;
+  const maxSide = 3400;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = await loadImage(objectUrl);
+    const { naturalWidth: sourceWidth, naturalHeight: sourceHeight } = image;
+    if (Math.min(sourceWidth, sourceHeight) < 80) throw new Error('图片短边至少需要 80 像素');
+    if (file.size <= maxBytes && sourceWidth * sourceHeight <= maxPixels) {
+      return { dataUrl: await photoDataUrl(file), compression: null };
+    }
+
+    const canvas = document.createElement('canvas');
+    let scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));
+    for (let pass = 0; pass < 3; pass++, scale *= 0.7) {
+      canvas.width = Math.round(sourceWidth * scale);
+      canvas.height = Math.round(sourceHeight * scale);
+      if (Math.min(canvas.width, canvas.height) < 80) break;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas 初始化失败');
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.9, 0.8, 0.7, 0.6, 0.5]) {
+        const blob = await photoJpeg(canvas, quality);
+        if (blob.size <= maxBytes) {
+          return {
+            dataUrl: await photoDataUrl(blob),
+            compression: { sourceWidth, sourceHeight, width: canvas.width, height: canvas.height, quality },
+          };
+        }
+      }
+    }
+    throw new Error('图片过大或过长，请裁剪后重试');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 function doCompress(img: HTMLImageElement, originalSizeKB: number, options: CompressImageOptions): CompressResult {
   const { maxWidth = 2048, maxHeight = 2048, quality = 0.8 } = options;
   const originalWidth = img.naturalWidth;
