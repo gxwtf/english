@@ -7,7 +7,7 @@ import cv2 as cv
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ocr_pen_geometry import _color_evidence, _single_ridge
+from ocr_pen_geometry import _color_evidence, _outer_strokes, _single_ridge, red_stroke_evidence, single_red_correction
 from ocr_pen_loops import _crossed_gap, circled_words, pen_loops, touches_rim
 from ocr_v2 import Word, _sample_word
 
@@ -72,3 +72,39 @@ class PenLoopTests(unittest.TestCase):
             image = cv.imdecode(data, cv.IMREAD_COLOR)
             strength = _color_evidence(image)[3]
             self.assertEqual(_single_ridge(image, box(166, 89, 95, 36), strength), len(levels) == 1)
+
+    def test_cropped_letter_body_can_hide_both_strokes(self):
+        polygon = box(168, 97, 95, 18)
+        for slope in (-3, 0, 3):
+            image = print_sample()
+            for level in (96, 115):
+                cv.line(image, (164, level), (266, level+slope), RED, 1, cv.LINE_AA)
+            image = cv.imdecode(cv.imencode('.jpg', image, [cv.IMWRITE_JPEG_QUALITY, 83])[1], cv.IMREAD_COLOR)
+            evidence = red_stroke_evidence(image, polygon)
+            with self.subTest(slope=slope):
+                self.assertTrue(evidence)
+                self.assertFalse(single_red_correction(image, polygon, confirmed_tracks=evidence))
+
+    def test_outer_strokes_require_print_and_independent_columns(self):
+        polygon = box(168, 97, 95, 18)
+        for case in ('frame', 'halves', 'one', 'blank'):
+            image = print_sample()
+            if case == 'blank':
+                image.fill(245)
+            if case == 'frame':
+                cv.rectangle(image, (158, 96), (272, 115), RED, 2)
+            else:
+                cv.line(image, (164, 96), (218 if case == 'halves' else 266, 96), RED, 2)
+                if case != 'one':
+                    cv.line(image, (220 if case == 'halves' else 164, 115), (266, 115), RED, 2)
+            _, printed, _, excess = _color_evidence(image)
+            with self.subTest(case=case):
+                self.assertFalse(_outer_strokes(image, polygon, excess, printed))
+
+    def test_printed_frames_survive_the_tight_crop_but_not_the_full_source_check(self):
+        polygon = box(168, 97, 95, 18)
+        for margin in (7, 21, 28, 36, 51, 78):
+            image = print_sample()
+            cv.rectangle(image, (168-margin, 96), (263+margin, 115), RED, 2)
+            with self.subTest(margin=margin):
+                self.assertIsNone(red_stroke_evidence(image, polygon))

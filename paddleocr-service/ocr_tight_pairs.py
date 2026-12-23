@@ -124,8 +124,11 @@ def _glyph_seam(ink, text, boundaries, paint, size):
             gap = right-left
             prominent = (extra == 0 and min(index, len(text)-index) >= 4
                          and gap >= max(.16*size, 1.55*np.median(ordinary), ordinary.max()))
-            if abs(fraction - index/len(text)) <= .115 and (prominent or _edge_break(paint, cut, size)):
-                candidates.append((index, cut, True))
+            if abs(fraction - index/len(text)) <= .115:
+                separate = _edge_break(paint, cut, size)
+                if prominent or separate:
+                    other = np.delete(ordinary, pos-1)
+                    candidates.append((index, cut, separate or gap >= 1.16 * other.max()))
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -188,7 +191,8 @@ def _visible_seam(patch, text, boundaries, paint=None):
             if width < max(.077 * size, 1.30 * median, .80 * gaps.max()) and (
                     not separate or abs(fraction - index / len(text)) > .055):
                 continue
-            clear = (width >= max(.092 * size, 1.54 * median, gaps.max())
+            runner_up = np.partition(gaps, -2)[-2]
+            clear = (width >= max(.092 * size, 1.54 * median, gaps.max(), 1.16 * runner_up)
                      and min(index, len(text) - index) >= 4)
             candidates.append((index, int(center), clear or separate))
     return candidates[0] if len(candidates) == 1 else None

@@ -30,6 +30,11 @@ def sample(kind):
     if kind == 'circle':
         cv2.ellipse(image, (x+w//2, y-h//2), (w//2+8, h//2+17), 1, 0, 360,
                     (82, 70, 209), 2, cv2.LINE_AA)
+    if kind == 'frame':
+        cv2.rectangle(image, (x-h, y-h-3), (x+w+h, y+3), (72, 64, 202), 2)
+    if kind == 'thin-pen':
+        for level in (y-19, y-7):
+            cv2.line(image, (x+1, level), (x+w-3, level), (72, 64, 202), 1)
     if kind in ('large-file', 'large-scan'):
         size = (2900, 1320) if kind == 'large-file' else (8400, 3500)
         image = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
@@ -81,17 +86,23 @@ def check(session, url, bundle, pid):
     with ZipFile(bundle) as archive:
         if 'ocr_pen_loops.py' in archive.namelist():
             cases.append('circle')
+        if 'ocr_glyph_review.py' in archive.namelist():
+            glyph_sha256 = sha256(archive.read('ocr_glyphs.onnx')).hexdigest()
+            if health.get('glyph_sha256') != glyph_sha256:
+                raise RuntimeError('Glyph reader is not using this release model')
+            print(f'OCR glyph model {glyph_sha256[:12]} OK')
+            cases.extend(['frame', 'thin-pen'])
         has_text = 'ocr_text.py' in archive.namelist()
     if has_text:
         check_text(session, url)
     for kind in cases:
-        mode = 'mixed' if kind in ('mixed', 'circle') else 'highlight'
+        mode = 'mixed' if kind in ('mixed', 'circle', 'frame', 'thin-pen') else 'highlight'
         body = dict(image=b64encode(sample(kind)).decode('ascii'), markMode=mode)
         response = session.post(url + '/v2', json=body, timeout=10)
         response.raise_for_status()
         result = response.json()
         words = [item for item in result['words'] if item['decision'] == 'auto']
-        expected = {'control': [], 'phrase': ['at', 'home']}.get(kind, ['garden'])
+        expected = {'control': [], 'frame': [], 'phrase': ['at', 'home']}.get(kind, ['garden'])
         if (result['status'] != 'ok' or [item['text'] for item in words] != expected
                 or any(len(item['polygon']) != 4 for item in words)):
             raise RuntimeError(f'OCR {kind} assertion failed')

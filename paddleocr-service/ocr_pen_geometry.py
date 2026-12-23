@@ -68,15 +68,82 @@ def red_stroke_evidence(image, polygon):
     shaded &= pen
     core = shaded & (excess >= 6).astype(np.uint8)
     evidence = multiple_red_strokes(pen, ink, points, shaded=shaded, core=core)
-    if evidence:
-        if _single_ridge(crop, points, excess) or _continues_as_printed_rule(image, polygon):
-            return None
-    elif (excess >= 16).mean() > .015:
+    single = evidence and _single_ridge(crop, points, excess)
+    if single:
+        evidence = None
+    if not evidence and (excess >= 16).mean() > .015:
         # Very short words can leave too few clear columns for Hough lines.
-        evidence = _dense_strokes(crop, points, excess, ink)
-        if evidence and _continues_as_printed_rule(image, polygon):
-            return None
+        if not single:
+            evidence = _dense_strokes(crop, points, excess, ink)
+        if not evidence:
+            evidence = _outer_strokes(crop, points, excess, ink)
+    if evidence and _continues_as_printed_rule(image, polygon):
+        return None
     return evidence
+
+
+def _outer_strokes(crop, points, excess, printed):
+    """A tight lowercase box can leave both strokes outside the detected ink."""
+    b, _, r = cv.split(crop)
+    strength = cv.min(excess, cv.add(cv.subtract(r, b), 4))
+    patch = _rectify(strength, printed, points, intensities=True, padding=.42)
+    if patch is None:
+        return None
+    red, _, height, pad = patch
+    width = red.shape[1]
+    x = np.arange(width)
+    middle = pad + height // 2
+    top = red[:middle].argmax(axis=0)
+    bottom = red[middle:].argmax(axis=0) + middle
+    weak = np.minimum(red[top, x], red[bottom, x])
+    strong = np.maximum(red[top, x], red[bottom, x])
+    gap = bottom - top
+    # Inspect the same columns above and below the text. In particular a
+    # single line curving across the baseline cannot produce a pair.
+    dual = ((weak >= 11) & (strong >= 19) & (weak >= .24*strong)
+            & (gap >= .69*height) & (gap <= 1.29*height))
+    if dual.mean() < .57:
+        return None
+    center = (top + bottom) // 2
+    valley = np.maximum.reduce([red[center+step, x] for step in (-1, 0, 1)])
+    valid = dual & (valley <= .55*weak)
+    if valid.mean() < .53 or any(s.mean() < .34 for s in np.array_split(valid, 3)):
+        return None
+    _, ink, _, offset = _rectify(printed, printed, points)
+    body = ink[offset:offset+height]
+    if body.mean() < .075 or body.any(axis=0).mean() < .36:
+        return None
+    # A rectangular border has two upright red sides reaching across the
+    # valley. Look outside the detected word too, up to one text height.
+    a, b, c, d = points
+    axis = (b-a+c-d)/2
+    if np.linalg.norm(axis) < 1:
+        return None
+    axis *= np.linalg.norm(d-a)/np.linalg.norm(axis)
+    extended = np.float32([a-axis, b+axis, c+axis, d-axis])
+    edge = _rectify(strength, printed, extended, intensities=True)
+    if edge is None:
+        return None
+    frame, _, _, _ = edge
+    upright = (frame[offset+round(.30*height):offset+round(.70*height)] >= 12).mean(axis=0) >= .81
+    margin = min(round(1.2*height), len(upright)//3)
+    if upright[:margin].any() and upright[-margin:].any():
+        return None
+    tracks = []
+    cols = x[valid]
+    for y in (top, bottom):
+        left, right = np.array_split(cols, 2)
+        slope = float((np.median(y[right])-np.median(y[left]))/(np.median(right)-np.median(left)))
+        intercept = float(np.median(y[cols]-slope*cols))
+        on_line = np.abs(y[cols] - (intercept+slope*cols)) <= .13*height
+        if abs(slope) > .25 or on_line.mean() < .78:
+            return None
+        tracks.append(Track(int(cols[0]), int(cols[-1])+1, intercept, slope, float(on_line.sum()/width)))
+    if abs(tracks[0].slope-tracks[1].slope) > .14:
+        return None
+    return {'outer': True, 'tracks': tracks, 'neutralInk': float(body.mean()),
+            'overlap': float((cols[-1]-cols[0]+1)/width), 'sharedSupport': float(valid.mean()),
+            'separation': float(np.median(gap[valid])/height), 'valleyFill': float((~valid[dual]).mean())}
 
 
 def _dense_strokes(crop, points, excess, printed):
@@ -153,7 +220,7 @@ def _single_ridge(crop, points, excess):
     # Compression near a dark letter can echo the main line. The echo
     # never approaches the dominant pigment on clear paper at that scale.
     level = np.quantile(strongest, .70)
-    centered = (dominant >= pad+.25*height) & (dominant <= pad+.75*height)
+    centered = (dominant >= pad+.14*height) & (dominant <= pad+.86*height)
     if level >= 32 and (centered & (strongest >= .48 * level)).mean() > .77:
         robust = distinct & (patch[y, x] >= .36 * level)
         if np.unique(x[robust]).size < .06 * len(columns):
@@ -242,14 +309,27 @@ def _continues_as_colored_rule(image, polygon):
                          c + sideways + vertical, d - sideways + vertical])
     target = np.float32([[0, 0], [cols_count - 1, 0],
                          [cols_count - 1, rows_count - 1], [0, rows_count - 1]])
-    mapping = cv.getPerspectiveTransform(source, target)
-    sample = cv.warpPerspective(image, mapping, (cols_count, rows_count), flags=cv.INTER_LINEAR)
+    # Sample a few more text heights for frame sides. Keep the original grid
+    # and thresholds for the thin horizontal rule test below.
+    extra = 4 * normalized_height
+    mapping = cv.getPerspectiveTransform(source, target + np.float32([extra, 0]))
+    sample = cv.warpPerspective(image, mapping, (cols_count + 2 * extra, rows_count), flags=cv.INTER_LINEAR)
     blue, green, red = cv.split(sample.astype(np.int16))
     red_green, red_blue = red - green, red - blue
-    ink = (red_green >= 18) & (red_blue >= 20) & (2 * red_green >= red_blue) & (red >= 58)
+    wide = (red_green >= 18) & (red_blue >= 20) & (2 * red_green >= red_blue) & (red >= 58)
+    ink = wide[:, extra:-extra]
     if ink.mean() < .01:
         return False
     bands = cv.dilate(ink.astype(np.uint8), np.ones((3, 1), np.uint8)) != 0
+    # The tight stroke detector's window may clip both vertical sides of
+    # a printed frame. Reuse this wider source patch to verify closure.
+    middle = wide[padding + 8:padding + normalized_height - 8]
+    uprights = cv.dilate(middle.astype(np.uint8), np.ones((1, 3), np.uint8)).mean(axis=0) >= .84
+    end = extra + margin + 5
+    if uprights[:end].any() and uprights[-end:].any():
+        body = bands[:, margin:-margin].mean(axis=1)
+        if body[:padding + 10].max() >= .72 and body[padding + normalized_height - 10:].max() >= .72:
+            return True
     columns = np.arange(cols_count)
     rows = np.arange(rows_count)
     phase = (rows - padding) / normalized_height
@@ -304,7 +384,7 @@ def printed_red_word(image, polygon, *, strong_highlight=False):
     return True
 
 
-def _rectify(mask, ink, polygon, *, min_aspect=1.3, intensities=False):
+def _rectify(mask, ink, polygon, *, min_aspect=1.3, intensities=False, padding=.21):
     a, b, c, d = np.float32(polygon)
     vertical = (c - b + d - a) / 2
     height = float(np.linalg.norm(vertical))
@@ -313,8 +393,9 @@ def _rectify(mask, ink, polygon, *, min_aspect=1.3, intensities=False):
         return None
     h = int(np.clip(round(height), 28, 72))
     w = int(np.clip(round(h * width / height), 28, 520))
-    pad = round(h * .21)
-    source = np.float32([a - .21 * vertical, b - .21 * vertical, c + .21 * vertical, d + .21 * vertical])
+    pad = round(h * padding)
+    source = np.float32([a - padding * vertical, b - padding * vertical,
+                         c + padding * vertical, d + padding * vertical])
     transform = cv.getPerspectiveTransform(source, np.float32([[0, 0], [w - 1, 0], [w - 1, h + 2 * pad - 1],
                                                                   [0, h + 2 * pad - 1]]))
     if intensities:
@@ -522,6 +603,8 @@ def multiple_red_strokes(mask, neutral_ink, polygon, *, shaded=None, core=None):
 
 def single_red_correction(image, polygon, *, confirmed_tracks=None):
     """Identify a single thin red line whose apparent second edge is weak."""
+    if confirmed_tracks and confirmed_tracks.get('outer'):
+        return False
     if (confirmed_tracks and confirmed_tracks['overlap'] >= .58
             and confirmed_tracks['sharedSupport'] >= .42
             and .28 <= confirmed_tracks['separation'] <= .62
@@ -609,7 +692,7 @@ def adjacent_red_strokes(image, polygon, anchor_polygon):
         if (_separated(pen, height, a, b)
                 and all(support(track, weak_x) >= .22 and support(track, anchor_x) >= .30 for track in (a, b))
                 and (gap <= .62 * scale or max(support(t, bridge) for t in (a, b)) >= .65)):
-            return not _continues_as_printed_rule(image, polygon)
+            return not single_red_correction(image, word @ basis) and not _continues_as_printed_rule(image, polygon)
     if (gap >= .14 * scale and len(bridge) >= 3 and tracks
             and _faint_continuation(crop, points, weak_x, anchor_x, bridge)):
         return not _continues_as_printed_rule(image, polygon)

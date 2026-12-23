@@ -34,7 +34,7 @@ pnpm build && pnpm start
 
 ## 服务器发布与回滚
 
-生产使用统一部署器。清单项目 `gxenglish` 同时管理 Web 和常驻的 `gxenglish-ocr.service`。每次构建把 Python 入口及 OCR 模块打包到 `.next/ocr.pyz`，两个服务随同一份快照切换。模型和独立的 CUDA 环境在 `~/gxenglish-ocr-runtime/current`。
+生产使用统一部署器。清单项目 `gxenglish` 同时管理 Web 和常驻的 `gxenglish-ocr.service`。每次构建把 Python 入口、OCR 模块及校验过的 `ocr_glyphs.onnx` 打包到 `.next/ocr.pyz`，两个服务随同一份快照切换。三个 PP-OCRv5 模型和独立的 CUDA 环境在 `~/gxenglish-ocr-runtime/current`。识别包内的字形模型由构建和启动流程分别核对 SHA-256，随 Web 一起回滚。
 
 ```bash
 gxdeploy log | tail -3

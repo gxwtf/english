@@ -13,6 +13,109 @@ def _red_excess(patch):
     return cv2.subtract(red, cv2.max(blue, green))
 
 
+def review_obscured_lines(engine, image, boxes, decoded):
+    """Validate weak pen-only transcripts before RapidOCR computes character boxes.
+
+    A line can cut a letter in half, creating a false space and shifting every
+    later word box. Two local reconstructions must recover the original letters
+    in order. Neither reconstruction supplies new spelling.
+    """
+    from rapidocr.ch_ppocr_rec.typings import TextRecInput
+    from rapidocr.utils.process_img import get_rotate_crop_image
+
+    candidates, crops = [], []
+    for i, (box, text, score) in enumerate(zip(boxes, decoded.txts, decoded.scores)):
+        letters = text.replace(' ', '')
+        if score >= .96 or not 3 <= len(letters) <= 24 or not letters.isalpha():
+            continue
+        if cv2.contourArea(box) > 100_000:
+            continue
+        patch = get_rotate_crop_image(image, box.copy())
+        gray = patch.max(axis=2)
+        red = (_red_excess(patch) >= 15).astype(np.uint8)
+        if not .015 <= red.mean() <= .32 or (red.sum(axis=0) >= 2).mean() < .35:
+            continue
+        # A vertical interpolation and a local inpaint see different context.
+        light = cv2.add(gray, _red_excess(patch))
+        blended = np.where(red, cv2.GaussianBlur(light, (1, 9), 2), gray)
+        restored = cv2.inpaint(gray, red, 2, cv2.INPAINT_NS)
+        candidates.append(i)
+        crops.extend(cv2.cvtColor(p, cv2.COLOR_GRAY2BGR) for p in (blended, restored))
+        if len(candidates) == 8:
+            break
+    if not crops:
+        return decoded
+    review = engine.text_rec(TextRecInput(img=crops, return_word_box=True))
+    if (review.txts is None or len(review.txts) != len(crops)
+            or len(review.scores) != len(crops) or len(review.word_results) != len(crops)):
+        return decoded
+    texts, scores, info = list(decoded.txts), list(decoded.scores), list(decoded.word_results)
+    for j, i in enumerate(candidates):
+        a, b = 2*j, 2*j+1
+        value = review.txts[b]
+        if (value != review.txts[a] or value.replace(' ', '') != texts[i].replace(' ', '')
+                or min(review.scores[a], review.scores[b]) < .90
+                or review.scores[b] < max(.98, scores[i] + .02)):
+            continue
+        texts[i], scores[i], info[i] = value, review.scores[b], review.word_results[b]
+    return replace(decoded, txts=tuple(texts), scores=scores, word_results=tuple(info))
+
+
+def suppress_pen_for_accents(image, gray, boxes):
+    """Only remove the red pigment of confirmed strokes, leaving neutral marks alone."""
+    clean = None
+    for box in boxes:
+        x, y, w, h = cv2.boundingRect(np.float32(box))
+        if min(w, h) < 5 or w*h > 100_000:
+            continue
+        roi = np.s_[max(0, y-4):y+h+4, max(0, x-4):x+w+4]
+        red = (_red_excess(image[roi]) >= 15).astype(np.uint8)
+        if not .015 <= red.mean() <= .32:
+            continue
+        if clean is None:
+            clean = gray.copy()
+        clean[roi] = cv2.inpaint(gray[roi], red, 2, cv2.INPAINT_NS)
+    return clean if clean is not None else gray
+
+
+def split_partial_strokes(image, words, *, sample_word, engine, lock, punctuation):
+    """Recheck a word gap at the end of a double pen stroke, including confident joins."""
+    from ocr_pen_geometry import red_stroke_evidence
+    from ocr_pen_loops import _crossed_gap
+    from ocr_word_seams import _split_polygon, apply_splits
+
+    proposals, crops = [], []
+    for index, word in enumerate(words):
+        if not (5 <= len(word.text) <= 24 and word.text.isalpha() and word.confidence >= .85):
+            continue
+        patch = sample_word(image, word.polygon, 48, cv2.INTER_LINEAR)
+        if patch is None:
+            continue
+        red = (_red_excess(patch) >= 12).sum(axis=0) >= 3
+        if not .24 <= red.mean() <= .79:
+            continue
+        painted = np.flatnonzero(red)
+        lo, hi = int(painted[0]), int(painted[-1])+1
+        width = len(red)
+        if min(lo, width-hi) > .16*width or max(lo, width-hi) < .22*width or red[lo:hi].mean() < .72:
+            continue
+        left = lo < width-hi
+        gray = patch.max(axis=2)
+        cut = _crossed_gap(gray, (hi if left else lo)/width)
+        if cut is None:
+            continue
+        fitted = _split_polygon(word.polygon, cut/width)[0 if left else 1]
+        if not red_stroke_evidence(image, fitted):
+            continue
+        proposals.append((index, cut/width))
+        for part in (gray[:, :cut], gray[:, cut:]):
+            padded = cv2.copyMakeBorder(part, 4, 4, 5, 5, cv2.BORDER_CONSTANT, value=245)
+            crops.append(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR))
+        if len(proposals) >= 12:
+            break
+    apply_splits(words, proposals, crops, engine=engine, lock=lock, punctuation=punctuation)
+
+
 def has_red_line_evidence(image, polygon, sample_word):
     from ocr_pen_geometry import red_pigment
 

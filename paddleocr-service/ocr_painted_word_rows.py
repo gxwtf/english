@@ -170,7 +170,7 @@ def _latin_token(text):
         c.isascii() or unicodedata.name(c, '').startswith('LATIN ') for c in text)
 
 
-def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_votes=2):
+def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_votes=2, spaced=None):
     """Require the same English word in independent tight and padded crops."""
     from rapidocr.ch_ppocr_rec.typings import TextRecInput
     from rapidocr.utils.process_img import get_rotate_crop_image
@@ -201,6 +201,10 @@ def read_painted_word_boxes(engine, lock, gray, outlines, punctuation, *, min_vo
         texts = [text.strip(punctuation) for text in decoded.txts[region]]
         scores = decoded.scores[region]
         for text in dict.fromkeys(texts):
+            if (spaced is not None and min_votes >= 3 and re.fullmatch(r"[A-Za-z]{3,12} [A-Za-z]{3,12}", text)
+                    and sum(t == text and c >= .96 for t, c in zip(texts, scores)) >= 3):
+                spaced.append((outline, text.split()))
+                break
             if not (re.fullmatch(r"[A-Za-z]{3,}(?:[-'][A-Za-z]+)*", text)
                     or min_votes >= 3 and _latin_token(text)):
                 continue

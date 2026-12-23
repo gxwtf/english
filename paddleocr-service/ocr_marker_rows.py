@@ -103,21 +103,35 @@ def _isolated_field(image):
             continue
         paint = cv.morphologyEx(paint, cv.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         _, _, stats, _ = cv.connectedComponentsWithStats(paint)
-        sizes, rows = [], []
+        sizes, rows, tall = [], [], []
         for x, y, width, height, area in stats[1:]:
             aspect = 1.10 if color == 3 else 1.22
-            if (height < 4 or not aspect*height <= width <= 8*height or area < .48*width*height
+            if (height < 4 or not .64*height <= width <= 8*height or area < .48*width*height
                     or width > .24*paint.shape[1] or height > .09*paint.shape[0]):
+                continue
+            if width < aspect*height:
+                # A merged swatch can be taller than it is wide. It must
+                # not set the font size of the ordinary, single-line marks.
+                if area >= .56*width*height:
+                    tall.append(4*area/width)
                 continue
             sizes.append(4*area/width)
             rows.append(y + height/2)
-        if not 3 <= len(sizes) <= 12 or np.ptp(rows) < .15*len(sample):
+        if not 2 <= len(sizes) <= 12 or np.ptp(rows) < .15*len(sample):
             continue
         ordered = np.sort(sizes)
+        if len(sizes) == 2:
+            size = np.mean(ordered)
+            if (len(tall) == 1 and 1.95*size <= tall[0] <= 4.4*size
+                    and ordered[0] >= .68*ordered[1]):
+                yield Field(color, float(.79*size), 0., ())
+            continue
         size = np.median(ordered)
-        joined_pair = (color == 3 and len(sizes) == 3 and 2.3*size <= ordered[-1] <= 4.4*size
+        joined_pair = (len(sizes) == 3 and 1.95*size <= ordered[-1] <= 4.4*size
                        and ordered[0] >= .68*size)
-        if joined_pair or np.sum(np.abs(sizes - size) < .42*size) >= 3:
+        if joined_pair:
+            yield Field(color, float(.79*np.mean(ordered[:2])), 0., ())
+        elif np.sum(np.abs(sizes - size) < .42*size) >= 3:
             yield Field(color, float(.88*size), 0., ())
 
 
@@ -127,14 +141,14 @@ def _row_slope(component, field):
     count = component.sum(axis=0)
     # Two offset lines may overlap for less than half the stroke width.
     # Detect these before trimming the shorter columns as a tapered end.
-    if field.color == 3 and count.mean() >= 2.52 * field.height and h >= 2.7 * field.height and w >= .64 * h:
+    if count.mean() >= 2.52 * field.height and h >= 2.7 * field.height and w >= .64 * h:
         return field.slope, True
     usable = count >= .55 * np.percentile(count, 85)
     if usable.sum() < max(.50 * w, 8):
         return None
     depth = np.median(count[usable])
     if depth >= 2.52 * field.height:
-        if field.color != 3 or not 2.7 * field.height <= h or w < .64 * h:
+        if not 2.7 * field.height <= h or w < .64 * h:
             return None
         return field.slope, True
     x = np.arange(w)[usable]
@@ -153,6 +167,25 @@ def _runs(active, gap):
     return [(int(g[0]), int(g[-1]) + 1) for g in groups]
 
 
+def _baseline_rail(patch, slope, size):
+    """Find a continuous dark red baseline inside a swatch of any hue."""
+    h, w = patch.shape[:2]
+    if h < 1.35*size:
+        return None
+    hue, saturation, value = cv.split(cv.cvtColor(patch, cv.COLOR_BGR2HSV))
+    rail = ((hue <= 16) | (hue >= 172)) & (saturation >= 125) & (value >= 62)
+    if rail.any(axis=0).mean() < .76:
+        return None
+    y, x = np.nonzero(rail)
+    rows = np.rint(y - slope * (x - .5*w)).astype(int)
+    middle = float(np.median(rows))
+    nearby = np.abs(rows-middle) <= .13*size
+    if (not .59*size <= middle <= min(h-.18*size, 1.93*size)
+            or np.unique(x[nearby]).size < .74*w or nearby.sum() > .27*size*w):
+        return None
+    return middle, rail
+
+
 def _ink_rows(image, field, x, y, component, source):
     geometry = _row_slope(component, field)
     if geometry is None:
@@ -160,7 +193,8 @@ def _ink_rows(image, field, x, y, component, source):
     slope, multiple = geometry
     size = field.height
     h, w = component.shape
-    pixels = image[y:y + h, x:x + w].max(axis=2)
+    patch = image[y:y + h, x:x + w]
+    pixels = patch.max(axis=2)
     paper = np.quantile(pixels[source != 0], .75)
     if paper < 125:
         return [], multiple
@@ -168,6 +202,14 @@ def _ink_rows(image, field, x, y, component, source):
     mask = cv.morphologyEx(np.uint8(component), cv.MORPH_CLOSE,
                            cv.getStructuringElement(cv.MORPH_ELLIPSE, (max(5, round(.40 * size) | 1),) * 2))
     ink = (pixels <= .59 * paper) & (mask > 0)
+    baseline = _baseline_rail(patch, slope, size)
+    if baseline is not None:
+        # Preserve descending stems through the line, but exclude the
+        # fragment of the next text row reached by a deep brush stroke.
+        level, rail = baseline
+        col = np.arange(w)-.5*w
+        ink &= ~rail & (np.arange(h)[:, None] - slope*col < level+.13*size)
+        multiple = False
     yy, xx = np.nonzero(ink)
     if len(yy) < .24 * size ** 2:
         return [], multiple
@@ -204,6 +246,28 @@ def _ink_rows(image, field, x, y, component, source):
             points[:, 1] += slope * (points[:, 0] - .5 * w)
             boxes.append(points + np.float32([x, y]))
     return boxes, multiple
+
+
+def _pair_boxes(gray, box, halves, sample_word):
+    """A space seen in multiple views must coincide with a gap in the printed ink."""
+    from ocr_word_seams import _split_polygon
+
+    sample = sample_word(gray, box, 64, cv.INTER_CUBIC)
+    if sample is None or np.ptp(sample) < 55:
+        return None
+    _, ink = cv.threshold(sample, 0, 1, cv.THRESH_BINARY_INV | cv.THRESH_OTSU)
+    width = sample.shape[1]
+    expected = len(halves[0]) / sum(map(len, halves))
+    gaps = _runs(ink.sum(axis=0) <= 1, 0)
+    choices = []
+    for left, right in gaps:
+        x = (left+right)/(2*width)
+        if min(left, width-right) < 32 or right-left < 3 or abs(x-expected) > .135:
+            continue
+        choices.append((abs(x-expected) - .012*min(10, right-left), x))
+    if not choices:
+        return None
+    return _split_polygon(box, min(choices)[1])
 
 
 def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, punctuation, accent_review=None, **_):
@@ -246,9 +310,28 @@ def recover_marker_rows(image, words, *, grayscale, engine, lock, sample_word, p
     if not outlines:
         return []
     gray = grayscale(image)
-    reads = read_painted_word_boxes(engine(), lock, gray, outlines, punctuation, min_votes=3)
+    spaced = []
+    reads = read_painted_word_boxes(engine(), lock, gray, outlines, punctuation, min_votes=3, spaced=spaced)
     texts = {id(box): (text, confidence) for text, confidence, box in reads}
     proposals = []
+    for box, halves in spaced[:3]:
+        pair = _pair_boxes(gray, box, halves, sample_word)
+        if pair is None:
+            continue
+        separate = read_painted_word_boxes(engine(), lock, gray, pair, punctuation, min_votes=3)
+        if [t for t, _, _ in separate] != halves:
+            continue
+        accepted = []
+        for value, confidence, outline in separate:
+            paint = sample_word(colors, outline)
+            if paint is None:
+                break
+            local = paint[4:20] != 0
+            width, density = float((local.mean(axis=0) >= .23).mean()), float(local.mean())
+            if width >= .76 and density >= .43:
+                accepted.append((len(groups), value, confidence, outline, width, density))
+        if len(accepted) == 2:
+            proposals.extend(accepted)
     for index, (multiple, accepted) in enumerate(groups):
         confirmed = [(box, width, density) for box, width, density in accepted if id(box) in texts]
         if multiple:

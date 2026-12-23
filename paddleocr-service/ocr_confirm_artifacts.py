@@ -19,7 +19,8 @@ def _source_patch(lab, polygon, sample_word):
 
 def _shared_pigment(image, polygon, automatic, word, sample_word):
     """A short cross-row read can borrow all of its color from a real marked word."""
-    if len(word['text']) > 3:
+    weak_read = word['ocrConfidence'] < .69
+    if len(word['text']) > (5 if weak_read else 3):
         return None
     a, b, c, d = polygon
     height, width = np.linalg.norm(d - a), np.linalg.norm(b - a)
@@ -39,13 +40,13 @@ def _shared_pigment(image, polygon, automatic, word, sample_word):
             if solid.mean() > .14 and (solid.mean(axis=0) > .25).mean() > .20:
                 return 'solid-illustration'
         return None
-    if marker.mean() > .27:
+    if marker.mean() > (.41 if weak_read else .27):
         return None
     rows, columns = patch.shape[:2]
     matrix = cv.getPerspectiveTransform(polygon, np.float32(
         [(0, 0), (columns - 1, 0), (columns - 1, rows - 1), (0, rows - 1)]))
     for anchor, position in automatic:
-        if len(anchor['text']) < 3 or anchor['ocrConfidence'] < .92 or _overlap(polygon, position)[1] < .035:
+        if len(anchor['text']) < 3 or anchor['ocrConfidence'] < .92 or _overlap(polygon, position)[1] < .025:
             continue
         box = cv.minAreaRect(position)
         body = min(box[1])
@@ -55,14 +56,17 @@ def _shared_pigment(image, polygon, automatic, word, sample_word):
         # an ordinary adjacent marked short word on the same text baseline.
         if height < 1.45 * body and width < 1.6 * body:
             continue
-        margin = .20 * body
+        tall = weak_read and height >= 1.85*body and anchor['ocrConfidence'] >= .95
+        if not tall and (len(word['text']) > 3 or marker.mean() > .27):
+            continue
+        margin = (.38 if tall else .20) * body
         expanded = cv.boxPoints((box[0], tuple(edge + 2 * margin for edge in box[1]), box[2]))
         covered = np.zeros_like(marker, np.uint8)
         mapped = cv.perspectiveTransform(expanded[None], matrix)[0]
         if not np.isfinite(mapped).all() or np.abs(mapped).max() > 10000:
             continue
         cv.fillConvexPoly(covered, np.int32(np.rint(mapped)), 1)
-        if (marker & (covered == 0)).sum() <= .08 * marker.sum():
+        if (marker & (covered == 0)).sum() <= (.11 if tall else .08) * marker.sum():
             return 'pigment-on-neighbor'
     return None
 
@@ -138,7 +142,9 @@ def suppress_contained_fragments(result):
         for other in words:
             whole = other['text']
             if (whole.casefold() == part.casefold()
-                    and other['ocrConfidence'] > word['ocrConfidence']
+                    and (other['ocrConfidence'] > word['ocrConfidence']
+                         or part == whole and other['ocrConfidence'] == word['ocrConfidence']
+                         and other['id'] < word['id'])
                     and (part == whole or other['ocrConfidence'] >= max(.95, word['ocrConfidence'] + .04))):
                 iou, coverage = _overlap(word['polygon'], other['polygon'])
                 if iou >= .53 and coverage >= .74:
@@ -172,7 +178,7 @@ def suppress_contained_fragments(result):
     if replaced:
         revised = []
         for group in result['phrases']:
-            # Each substitution increases confidence, so chains terminate.
+            # Ties between identical reads prefer the smaller id.
             ids = []
             for key in group['wordIds']:
                 while key in replaced:

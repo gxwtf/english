@@ -26,7 +26,9 @@ def main():
         if not Path(os.environ[key]).is_file():
             raise RuntimeError(f'Missing {key}')
     # _engine verifies the requested ONNX providers, avoiding a silent CPU fallback.
-    warmup()
+    glyph_sha256 = warmup()
+    if not glyph_sha256:
+        raise RuntimeError('Glyph reader did not start')
     if not load_words():
         raise RuntimeError('Could not load the OCR dictionary')
     app = Flask('gxenglish-ocr', static_folder=None)
@@ -53,7 +55,7 @@ def main():
     @app.get('/health')
     def health():
         return dict(status='ok', service='gxenglish-ocr', backend=backend,
-                    model_ready=True, revision=revision, pid=os.getpid())
+                    model_ready=True, revision=revision, glyph_sha256=glyph_sha256, pid=os.getpid())
 
     port = int(os.environ.get('OCR_SERVICE_PORT', '39821'))
     logging.info('gxenglish-ocr ready on 127.0.0.1:%d, %s, %s', port, backend, revision)

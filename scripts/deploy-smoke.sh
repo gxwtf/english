@@ -3,18 +3,28 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base="${APP_URL:?APP_URL is required}"
+build=$(<.next/BUILD_ID)
+[[ -n "$build" && -s .next/ocr.pyz ]] || { echo "Missing Web or OCR release" >&2; exit 1; }
 opts=()
 if [[ "$base" == https://* && -n "${RESOLVE_IP:-}" ]]; then
     host="${base#https://}"
     opts=(--resolve "${host%%/*}:443:$RESOLVE_IP")
 fi
 for try in {1..12}; do
-    code=$(curl -sSL --max-time 6 -o /dev/null -w '%{http_code}' "${opts[@]}" "${base%/}/" || true)
-    [[ "$code" == "${SMOKE_EXPECT:-200}" ]] && break
+    home=$(curl -sSL --max-time 6 -w $'\n%{http_code}' "${opts[@]}" "${base%/}/" || true)
+    code=${home##*$'\n'}
+    [[ "$code" == "${SMOKE_EXPECT:-200}" && "$home" == *"$build"* ]] && break
     sleep 1
 done
-[[ "$code" == "${SMOKE_EXPECT:-200}" ]] || { echo "gxenglish HTTP $code" >&2; exit 1; }
-echo "gxenglish HTTP $code"
+[[ "$code" == "${SMOKE_EXPECT:-200}" && "$home" == *"$build"* ]] ||
+    { echo "gxenglish HTTP $code, expected Web build $build" >&2; exit 1; }
+[[ "$home" =~ (/_next/static/chunks/[a-zA-Z0-9._-]+\.js) ]] ||
+    { echo "Missing Next.js script on homepage" >&2; exit 1; }
+chunk="${BASH_REMATCH[1]}"
+curl -fsSL --max-time 12 --compressed "${opts[@]}" "${base%/}$chunk" |
+    cmp -s - ".next/${chunk#/_next/}" ||
+    { echo "Web JavaScript chunk does not match the release" >&2; exit 1; }
+echo "gxenglish HTTP $code build=$build JS OK"
 systemctl is-active --quiet gxenglish.service
 # Resolve the same files and precedence as next start. Never source .env in a shell.
 node <<'JS'

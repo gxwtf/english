@@ -49,10 +49,11 @@ def trace_band(contour, anchor, min_depth, max_depth):
     cv.drawContours(support, [contour - np.int32([left, top])], 0, 1, cv.FILLED)
     if cv.countNonZero(support & anchor[top:top + height, left:left + width]) < 0.42 * cv.countNonZero(support):
         return None
-    t, x = np.nonzero(support)
-    upper, lower = np.full(width, height), np.full(width, -1)
-    np.minimum.at(upper, x, t)
-    np.maximum.at(lower, x, t)
+    # Read the first and last ink in each column. Avoid scattering all
+    # foreground coordinates into large intermediate arrays.
+    occupied = support.any(axis=0)
+    upper = np.where(occupied, support.argmax(axis=0), height)
+    lower = np.where(occupied, height - 1 - support[::-1].argmax(axis=0), -1)
     thickness = lower - upper + 1
     valid = thickness > 1
     depth = float(np.median(thickness[valid])) if valid.any() else 0
@@ -364,7 +365,13 @@ def _one_edit(left, right):
 
 def _outside_prefix(item, polygon, text, confidence, votes):
     primary, alternate = item['text'].casefold(), text.casefold()
-    if len(primary) != len(alternate) + 1 or primary[1:] != alternate or votes < 3 or confidence < 0.90:
+    extra = len(primary)-len(alternate)
+    if extra < 1 or not primary.endswith(alternate) or votes < 3 or confidence < 0.90:
+        return False
+    if extra > 1 and not (item['decision'] == 'reject' and confidence >= .985
+                          and len(alternate) >= 3 and alternate.isalpha()
+                          and (not primary[:extra].isalpha() or item.get('highlightWidth', 1.) < .80)
+                          and extra <= len(alternate)):
         return False
     old = np.asarray(item['polygon'], np.float32)
     if old.shape != (4, 2):
@@ -377,7 +384,7 @@ def _outside_prefix(item, polygon, text, confidence, votes):
     original_extent = old @ axis
     curve_extent = np.asarray(polygon) @ axis
     advance = np.ptp(original_extent) / len(primary)
-    return (curve_extent.min() - original_extent.min() >= 0.32 * advance
+    return (curve_extent.min() - original_extent.min() >= (extra-.68) * advance
             and abs(curve_extent.max() - original_extent.max()) <= 1.25 * advance)
 
 

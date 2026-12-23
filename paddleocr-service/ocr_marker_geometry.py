@@ -33,7 +33,7 @@ def broad_marker(patch):
             and (paint.mean(axis=1) >= .24).mean() >= .79)
 
 
-def _spill_direction(image, polygon, sample_word, *, pending=False):
+def _spill_direction(image, polygon, sample_word, *, pending=False, ruled_only=False):
     """Locate the outside source of pigment that stops inside a printed row."""
     a, b, c, d = polygon
     down = (d - a + c - b) / 2
@@ -48,6 +48,12 @@ def _spill_direction(image, polygon, sample_word, *, pending=False):
     paint = cv.medianBlur(np.uint8(colors == label), 3)
     gray = patch.max(axis=2)
     dark = gray < .61 * np.quantile(gray, .82)
+    b, g, r = cv.split(patch)
+    rail = ((cv.subtract(r, g) >= 20) & (cv.subtract(r, b) >= 18) & (colors == 0))
+    line = rail.mean(axis=1) >= .53
+    between_rules = line[:35].sum() >= 2 and line[75:112].sum() >= 2
+    if ruled_only and not between_rules:
+        return None
     for direction in (-1, 1):
         rows = paint if direction < 0 else paint[::-1]
         body = dark[40:80] if direction < 0 else dark[40:80][::-1]
@@ -55,6 +61,18 @@ def _spill_direction(image, polygon, sample_word, *, pending=False):
         # and a clear far side. A second line painted in its own right has
         # pigment through the lower part of the glyphs as well.
         profile = rows.mean(axis=1)
+        if between_rules:
+            # A bright rule can break the pigment between adjacent lines.
+            # Look for a full band entering one side, followed by a sharp
+            # cutoff *within* printed ink and a clean far edge of this row.
+            visible = np.flatnonzero(profile[40:80] >= .23)
+            if (len(visible) and 7 <= visible[-1] <= 32
+                    and (profile[12:43] >= .49).mean() >= .68
+                    and profile[40:50].mean() >= .43 and profile[73:103].mean() <= .045
+                    and body.mean() >= .08 and body[visible[-1]+1:].sum() >= .16*body.sum()):
+                return direction, label
+            if ruled_only:
+                continue
         if (profile[16:40].mean() < (.36 if pending else .52)
                 or profile[40:50].mean() < (.21 if pending else .34)
                 or profile[69:80].mean() > .12 or profile[82:102].mean() > .11):
@@ -76,6 +94,7 @@ def verify_row_support(image, result, *, sample_word):
     """Look for cross-row artifacts when another word accounts for the paint."""
     from ocr_curved_strokes import _overlap
 
+    _recover_connected_paint(image, result, sample_word)
     candidates = [w for w in result['words'] if w['decision'] == 'auto'
                   and w.get('markKind') == 'highlight' and len(w['polygon']) == 4]
     if len(candidates) < 2:
@@ -84,7 +103,7 @@ def verify_row_support(image, result, *, sample_word):
     recovered = {w['id'] for w in candidates if w.get('lineId', 0) < 0 and w.get('highlightDensity', 0.) >= .47}
     rejected = set()
     for word in candidates:
-        narrow = len(word['text']) <= 2 and word.get('highlightDensity', 1.) <= .34
+        narrow = len(word['text']) <= 2 and word.get('highlightDensity', 1.) <= .40
         if not narrow and (len(recovered) < 2 or word['id'] in recovered):
             continue
         box = np.float32(word['polygon'])
@@ -111,11 +130,15 @@ def verify_row_support(image, result, *, sample_word):
                             and _overlap(box, other['polygon'])[1] >= .18):
                         rejected.add(word['id'])
                         break
-        if len(recovered) >= 2 and not paint.any():
+        if not paint.any() and (len(recovered) >= 2 or narrow):
             # The paper tint can be mistaken for a continuation into the
             # next line. Require a colorless body and a painted near edge.
             hsv = cv.cvtColor(patch, cv.COLOR_BGR2HSV)
-            if np.quantile(hsv[:, :, 1], .85) > 39:
+            if np.quantile(hsv[:, :, 1], .85) > (48 if narrow else 39):
+                continue
+            if len(recovered) < 2 and not any(
+                    w is not word and w['ocrConfidence'] >= .95 and w.get('highlightDensity', 0.) >= .55
+                    and _vertically_adjacent(box, np.float32(w['polygon'])) for w in candidates):
                 continue
             region = np.float32([a-down, b-down, c+down, d+down])
             extended = sample_word(image, region, 96, cv.INTER_LINEAR)
@@ -130,6 +153,54 @@ def verify_row_support(image, result, *, sample_word):
         result['phrases'] = [p for p in result['phrases'] if rejected.isdisjoint(p['wordIds'])]
 
 
+def _vertically_adjacent(box, other):
+    a, b, c, d = box
+    across, down = (b-a+c-d)/2, (d-a+c-b)/2
+    width, height = np.linalg.norm(across), np.linalg.norm(down)
+    if min(width, height) < 5:
+        return False
+    delta = other-box.mean(axis=0)
+    offset = abs(delta.mean(axis=0) @ down) / (height*height)
+    x = delta @ across / width
+    return 1.16 <= offset <= 3.05 and min(width/2, x.max())-max(-width/2, x.min()) >= .34*width
+
+
+def _recover_connected_paint(image, result, sample_word):
+    """Recheck a complete letter row after a connected band was split in the layout mask."""
+    # A newly promoted word is not independent evidence for another row.
+    anchors = [w for w in result['words'] if w['decision'] == 'auto' and w['ocrConfidence'] >= .95
+               and w.get('markKind') == 'highlight' and len(w['polygon']) == 4]
+    if not anchors:
+        return
+    for word in result['words']:
+        if (word['decision'] != 'confirm' or word['ocrConfidence'] < .985
+                or len(word['text']) < 3 or word.get('markKind') != 'highlight'
+                or word.get('highlightWidth', 0) < .36 or len(word['polygon']) != 4):
+            continue
+        box = np.float32(word['polygon'])
+        patch = sample_word(image, box, 48, cv.INTER_LINEAR)
+        if patch is None or not broad_marker(patch):
+            continue
+        labels = marker_color(patch)
+        color = np.bincount(labels.ravel(), minlength=4)[1:].argmax()+1
+        paint = labels == color
+        width = float(np.mean(paint.mean(axis=0) >= .24))
+        ink = patch.max(axis=2) < .61*np.quantile(patch.max(axis=2), .83)
+        if width < .86 or paint.mean() < .56 or not .065 <= ink.mean() <= .42:
+            continue
+        for neighbor in anchors:
+            other = np.float32(neighbor['polygon'])
+            if not _vertically_adjacent(box, other):
+                continue
+            near = sample_word(image, other, 36, cv.INTER_LINEAR)
+            if near is not None and (marker_color(near) == color).mean() >= .42 and broad_marker(near):
+                word.update(decision='auto', highlightWidth=round(width, 4),
+                            highlightDensity=round(float(paint.mean()), 4))
+                break
+    if result['status'] == 'partial' and not any(w['decision'] == 'confirm' for w in result['words']):
+        result['status'] = 'ok'
+
+
 def suppress_line_tails(image, result, *, sample_word):
     """A weak off-center word must also align with an independently marked neighbor."""
     candidates = [w for w in result['words'] if w['decision'] in ('auto', 'confirm') and len(w['polygon']) == 4]
@@ -138,7 +209,7 @@ def suppress_line_tails(image, result, *, sample_word):
     rejected = set()
     for word in candidates:
         pending = word['decision'] == 'confirm'
-        if (word.get('highlightDensity', 1.) > (.30 if pending else .64)
+        if (word.get('highlightDensity', 1.) > (.30 if pending else .81)
                 or word.get('highlightWidth', 0.) < (.30 if pending else .38)
                 or word.get('markKind') != 'highlight'):
             continue
@@ -165,7 +236,8 @@ def suppress_line_tails(image, result, *, sample_word):
             if min(.5 * width, projection.max()) - max(-.5 * width, projection.min()) < (.32 if pending else .41) * width:
                 continue
             if offset is None:
-                offset = _spill_direction(image, polygon, sample_word, pending=pending)
+                offset = _spill_direction(image, polygon, sample_word, pending=pending,
+                                          ruled_only=word.get('highlightDensity', 1.) > .64)
                 if not offset:
                     break
             direction, label = offset

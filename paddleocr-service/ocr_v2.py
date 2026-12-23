@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from io import BytesIO
+import logging
 import os
 import re
 from threading import Lock
@@ -103,7 +104,7 @@ def _accelerated_session(path, backend, threads):
     options.enable_mem_pattern = backend != 'dml'
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
-    session = ort.InferenceSession(str(path), sess_options=options, providers=[
+    session = ort.InferenceSession(path if isinstance(path, bytes) else str(path), sess_options=options, providers=[
         (provider, {'device_id': device}), 'CPUExecutionProvider',
     ])
     if session.get_providers()[0] != provider:
@@ -121,7 +122,17 @@ def _enable_acceleration(engine, backend, params, threads):
 
 def warmup():
     with _OCR_LOCK:
+        # OpenCV's pool is process-wide. Configure it once before accepting
+        # requests. Smaller CPU hosts and an explicit lower cap keep theirs.
+        if os.getenv('OCR_V2_BACKEND') == 'cuda':
+            cv2.setNumThreads(min(8, cv2.getNumThreads()))
         _engine()
+        if os.getenv('OCR_V2_LATIN_REC_MODEL'):
+            from ocr_glyph_review import reader
+
+            glyphs = reader()
+            glyphs.read([np.zeros((48, 240), np.uint8)])
+            return glyphs.model_sha256
 
 
 @lru_cache(maxsize=1)
@@ -189,7 +200,15 @@ def _paper_tiles(lab, tile_size):
             # pixels. The upper order statistic gives the exact same subset.
             rank = int(np.ceil(0.62 * (len(light) - 1)))
             bright = pixels[light >= np.partition(light, rank)[rank]]
-            samples[row, column] = np.median(bright, axis=0)
+            # Partition the last, contiguous axis. The two central order
+            # statistics reproduce an even-length median exactly in float32.
+            axes = np.ascontiguousarray(bright.T)
+            lo, hi = (len(bright) - 1) // 2, len(bright) // 2
+            axes.partition((lo, hi))
+            samples[row, column] = axes[:, lo]
+            if hi != lo:
+                samples[row, column] += axes[:, hi]
+                samples[row, column] *= .5
     return samples
 
 
@@ -238,8 +257,9 @@ def _color_mask(image, *, lab=None, tiles=None):
     return cv2.medianBlur(soft, 3), uneven
 
 
-def _filter_variable_paper_cast(mask, lab):
-    tiles = _paper_tiles(lab, 160)
+def _filter_variable_paper_cast(mask, lab, tiles=None):
+    if tiles is None:
+        tiles = _paper_tiles(lab, 160)
     dark, light = np.quantile(tiles[:, :, 0], (0.15, 0.75))
     paper = tiles[:, :, 1:]
     center = np.median(paper.reshape(-1, 2), axis=0)
@@ -286,7 +306,9 @@ class _PaperEstimate:
         if self.radius != radius:
             window = (3, 2 * radius + 1)
             paper = cv2.blur(self.weighted, window)
-            paper /= np.maximum(cv2.blur(self.weights, window)[:, :, None], 1e-4)
+            denominator = np.maximum(cv2.blur(self.weights, window), 1e-4)
+            # Avoid strided scalar broadcasting across the two chroma channels.
+            cv2.divide(paper, cv2.merge((denominator, denominator)), dst=paper)
             self.small, self.radius = paper, radius
         return cv2.resize(self.small, (width, height), interpolation=cv2.INTER_LINEAR)
 
@@ -781,6 +803,20 @@ def _word_spans(text):
     yield start, len(text)
 
 
+def _distinct_word_gap(width, runner_up, average, advances, index):
+    """Check whether an apparent one-pixel lead survives CTC quantization."""
+    if advances[index] > np.max(np.delete(advances, index)):
+        return True
+    if width <= runner_up:
+        return False
+    if width >= .35 * average or width > runner_up + 1:
+        return True
+    # A single long CTC step can borrow a column from either neighbor.
+    # Average over the adjacent steps to distinguish that rounding effect
+    # from a sustained separation of the two word bodies.
+    return np.mean(advances[index - 1:index + 2]) >= 1.26 * np.mean(advances)
+
+
 def _tight_word_boundary(mask, polygon, text, columns, advances, boundaries, gaps, average):
     """Find a narrow word space supported by both layout and transcription."""
     plain = text.isalpha()
@@ -815,6 +851,14 @@ def _tight_word_boundary(mask, polygon, text, columns, advances, boundaries, gap
         if case_transition and support[0][0] <= .20 and support[1][0] >= .80:
             return [cut]
         if plain:
+            # Fully highlighted compounds can have a wide letter pair.
+            # Defer tied gaps to the source-strip check, which can see both
+            # highlighter edges and reread each side separately.
+            if min(w for w, _ in support) >= .72:
+                others = [b-a for a, b in gaps if a != left and a >= .45*average
+                          and b <= len(text)*average - .45*average]
+                if others and not _distinct_word_gap(gap_width, max(others), average, advances, index):
+                    continue
             possibilities.append(cut)
     if not possibilities:
         return []
@@ -996,6 +1040,10 @@ def _detect_words(image, mask, uneven=False, *, gray=None, lab=None, paper_tiles
                 continue
             crops = [get_rotate_crop_image(text_image, box) for box in line_boxes]
             recognized = engine.text_rec(TextRecInput(img=crops, return_word_box=True))
+            if pen_only:
+                from ocr_pen_words import review_obscured_lines
+
+                recognized = review_obscured_lines(engine, image, line_boxes, recognized)
             # RapidOCR exposes character confidences in WordInfo (including
             # spaces). Its word-box convenience output does not aggregate them.
             raw_info = recognized.word_results
@@ -1819,6 +1867,20 @@ def recognize(data, *, mark_mode='mixed'):
             from server import load_words
 
             review_tight_pairs(image, result, load_words(), sample_word=_sample_word, engine=_engine, lock=_OCR_LOCK)
+        if os.getenv('OCR_V2_LATIN_REC_MODEL') and any(w['decision'] == 'auto' for w in result['words']):
+            from ocr_glyph_review import review_glyphs
+            from server import load_words
+
+            # A failed secondary read must not discard the original page or
+            # leave phrase ids pointing at a half-applied split.
+            reviewed = dict(result, words=[dict(w) for w in result['words']])
+            try:
+                review_glyphs(image, reviewed, load_words(), _OCR_LOCK, _engine)
+                suppress_contained_fragments(reviewed)
+            except Exception:
+                logging.exception('Glyph review failed, keeping first-pass words')
+            else:
+                result = reviewed
         ended = time.perf_counter()
         result['stagesMs']['sourceReview'] = round((ended - checking) * 1000, 1)
         result['latencyMs'] = round((ended - started) * 1000, 1)
@@ -1842,7 +1904,10 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
     color_pixels = cv2.countNonZero(mask)
     from ocr_pen_geometry import red_pigment
 
-    red_possible = np.count_nonzero(red_pigment(working[::4, ::4])) >= 4
+    # Keep every scanline when horizontal pen strokes matter. Two thin
+    # parallel lines can both fall between the same two sampled rows.
+    red_sample = working[:, ::4] if mark_mode == 'mixed' else working[::4, ::4]
+    red_possible = np.count_nonzero(red_pigment(red_sample)) >= 4
     read_red_pen = red_possible and mark_mode == 'mixed'
     if not color_pixels and not read_red_pen:
         words, line_count = [], int(_has_print_detail(working))
@@ -1852,7 +1917,7 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         words, mask, line_count = _detect_words(working, mask, uneven, gray=working_gray, lab=lab,
                                                 paper_tiles=tiles, red_possible=read_red_pen, estimate=estimate)
         if not uneven and words and color_pixels >= 0.025 * mask.size:
-            corrected = _filter_variable_paper_cast(mask, lab)
+            corrected = _filter_variable_paper_cast(mask, lab, tiles)
             cast_corrected = corrected is not mask
             mask = corrected
     if words:
@@ -1888,7 +1953,10 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
     loops = []
     if read_red_pen and words:
         from ocr_pen_loops import circled_words, pen_loops, split_circled_words, touches_rim
+        from ocr_pen_words import split_partial_strokes
 
+        split_partial_strokes(working, words, sample_word=_sample_word, engine=_engine,
+                              lock=_OCR_LOCK, punctuation=_PUNCTUATION)
         loops = pen_loops(working)
         if loops:
             split_circled_words(working_gray, words, loops, sample_word=_sample_word, engine=_engine,
@@ -2004,6 +2072,15 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
                 # Two glyphs do not give enough evidence to tighten the row.
                 if mark_mode == 'highlight' and len(word.text) >= 3:
                     polygon = refine_printed_word(working, raw_mask, polygon, sample_word=_sample_word)
+                elif (pen_tracks and pen_tracks.get('outer')
+                      and _line_height(polygon) < 1.15*_line_height(word.polygon)):
+                    # Recover tall stems and descenders from the same columns
+                    # as the two lines. Never use pigment alone as the box.
+                    a, b, c, d = word.polygon
+                    expanded = np.float32([a-.50*(d-a), b-.50*(c-b), c+.50*(c-b), d+.50*(d-a)])
+                    fitted = _ink_box(working_gray, expanded, keep_extents=True)
+                    if fitted is not expanded and _line_height(fitted) > _line_height(polygon):
+                        polygon = fitted
         occurrence = {
             'id': f'w{index + 1}',
             'lineId': word.line_id,
@@ -2050,6 +2127,8 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
 
         review(working, candidates)
     phrases = _highlight_phrases(mask, words, occurrences)
+    # Later curved reads can change both the order and number of occurrences.
+    pen_ids = {occurrences[i]['id'] for i in pen_words if occurrences[i]['decision'] == 'auto'}
     if working_gray is not None and cv2.countNonZero(mask):
         updated = _recover_curved_occurrences(working_gray, lab, mask, occurrences, inverse, width, height,
                                               red_print=red_print, mixed=mark_mode == 'mixed', estimate=estimate)
@@ -2081,8 +2160,23 @@ def _recognize_image(image, mark_mode, started, *, recover_rows, split_paint_edg
         # Read the original ink and project the paint mask only inside each crop.
         accent_gray = working_gray if working is image else _text_gray(image)
         paint_transform = None if working is image else inverse
-        occurrences, _ = _accent_reviewer().review(accent_gray, mask, occurrences, mask_to_gray=paint_transform,
+        original = occurrences
+        occurrences, _ = _accent_reviewer().review(accent_gray, mask, original, mask_to_gray=paint_transform,
                                                     vocabulary=load_words())
+        # A pen stroke may resemble a macron. Inpainting can also introduce a
+        # short bar. Only retain a change supported by both views.
+        revised = [i for i, word in enumerate(original)
+                   if word['id'] in pen_ids and word['text'] != occurrences[i]['text']]
+        if revised:
+            from ocr_pen_words import suppress_pen_for_accents
+
+            checks = [original[i] for i in revised[:16]]
+            clean = suppress_pen_for_accents(image, accent_gray, [w['polygon'] for w in checks])
+            verified, _ = _accent_reviewer().review(clean, mask, checks, mask_to_gray=paint_transform,
+                                                     vocabulary=load_words())
+            for j, i in enumerate(revised):
+                if j >= len(verified) or verified[j]['text'] != occurrences[i]['text']:
+                    occurrences[i] = original[i]
     ended = time.perf_counter()
     stages = {
         'prepare': round((prepared - started) * 1000, 1),
