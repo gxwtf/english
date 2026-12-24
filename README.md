@@ -37,14 +37,14 @@ pnpm build && pnpm start
 生产使用统一部署器。清单项目 `gxenglish` 同时管理 Web 和常驻的 `gxenglish-ocr.service`。每次构建把 Python 入口、OCR 模块及校验过的 `ocr_glyphs.onnx` 打包到 `.next/ocr.pyz`，两个服务随同一份快照切换。三个 PP-OCRv5 模型和独立的 CUDA 环境在 `~/gxenglish-ocr-runtime/current`。识别包内的字形模型由构建和启动流程分别核对 SHA-256，随 Web 一起回滚。
 
 ```bash
-gxdeploy log | tail -3
-gxdeploy build gxenglish
-gxdeploy deploy gxenglish
-gxdeploy list | grep gxenglish
-gxdeploy smoke gxenglish
+gx log | tail -3
+gx build gxenglish
+gx deploy gxenglish
+gx list | grep gxenglish
+gx smoke gxenglish
 ```
 
-发布前请确认最近 30 分钟内没有其他项目部署。发布和回滚会运行识别冒烟，单独的 `smoke` 只检查网页。仅在上一个可用快照包含 OCR 包时使用 `gxdeploy rollback gxenglish`。安装步骤与环境配置见[部署文档](https://dev.gxwtf.cn/#/gxenglish/deployment.md)。
+发布前请确认最近 30 分钟内没有其他项目部署。发布和回滚会运行识别冒烟，单独的 `smoke` 只检查网页。仅在上一个可用快照包含 OCR 包时使用 `gx rollback gxenglish`。安装步骤与环境配置见[部署文档](https://dev.gxwtf.cn/#/gxenglish/deployment.md)。
 
 ## 接口说明
 
