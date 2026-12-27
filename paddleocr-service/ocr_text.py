@@ -138,9 +138,21 @@ def _scan(image):
     if scale < 1:
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     text_image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    # 整页印刷文字的行距很紧，默认 DB 参数（膨胀 + unclip 1.6）会把相邻行连成
+    # 一个检测框，导致识别结果丢行、错行；关掉膨胀、收紧外扩并略降置信度阈值，
+    # 让每一行保持独立。只在本函数持锁期间生效，结束恢复，避免影响识词流水线。
+    engine = _engine()
     # The engine mutates per-call configuration, so share the OCR lock.
     with _OCR_LOCK:
-        result = _engine()(text_image)
+        post = engine.text_det.postprocess_op
+        saved = (post.box_thresh, post.unclip_ratio, post.dilation_kernel)
+        post.box_thresh = min(post.box_thresh, 0.45)
+        post.unclip_ratio = min(post.unclip_ratio, 1.2)
+        post.dilation_kernel = None
+        try:
+            result = engine(text_image)
+        finally:
+            post.box_thresh, post.unclip_ratio, post.dilation_kernel = saved
     lines = []
     for text, score, box in zip(result.txts or (), result.scores or (), result.boxes if result.boxes is not None else ()):
         if scale < 1:
